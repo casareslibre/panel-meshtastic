@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dev-dist/
+.superpowers/
+# contiene la clave privada del nodo
+meshtastic-info.txt
+.DS_Store

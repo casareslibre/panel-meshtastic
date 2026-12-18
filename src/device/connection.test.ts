@@ -1,0 +1,117 @@
+import { Protobuf, Types } from "@meshtastic/core";
+import type { MeshDevice } from "@meshtastic/core";
+import { connectBoard, quietDevice } from "./connection";
+import type { BoardEvent } from "./state";
+
+/** MeshDevice falso con despachadores de eventos reales en miniatura. */
+function fakeDevice() {
+  const mk = () => { const subs: ((v: any) => void)[] = []; return { subscribe: (f: (v: any) => void) => subs.push(f), dispatch: (v: any) => subs.forEach((f) => f(v)) }; };
+  const events = {
+    onDeviceStatus: mk(), onMyNodeInfo: mk(), onConfigPacket: mk(), onNodeInfoPacket: mk(),
+    onChannelPacket: mk(), onDeviceMetadataPacket: mk(),
+  };
+  const dev = {
+    events,
+    configure: vi.fn(async () => 1),
+    setHeartbeatInterval: vi.fn(),
+    disconnect: vi.fn(async () => {}),
+  };
+  return dev;
+}
+/** La placa contesta y termina de mandar su configuración. */
+function answer(dev: ReturnType<typeof fakeDevice>) {
+  dev.events.onMyNodeInfo.dispatch({ myNodeNum: 42 });
+  dev.events.onDeviceStatus.dispatch(Types.DeviceStatusEnum.DeviceConfigured);
+}
+const transport = { toDevice: new WritableStream(), fromDevice: new ReadableStream(), disconnect: async () => {} } as Types.Transport;
+
+test("si el usuario cierra el selector de puerto → cancelado", async () => {
+  const r = await connectBoard(() => {}, { createTransport: () => Promise.reject(new DOMException("No port selected", "NotFoundError")) });
+  expect(r).toMatchObject({ ok: false, reason: "cancelado" });
+});
+
+test("si el puerto no contesta como Meshtastic → no-es-meshtastic y desconecta", async () => {
+  const dev = fakeDevice();
+  const r = await connectBoard(() => {}, { createTransport: async () => transport, createDevice: () => dev as unknown as MeshDevice, timeoutMs: 50 });
+  expect(r).toMatchObject({ ok: false, reason: "no-es-meshtastic" });
+  if (!r.ok) expect(r.message).toBe("Ese puerto no parece una placa Meshtastic. Probá con el otro.");
+  expect(dev.disconnect).toHaveBeenCalled();
+});
+
+test("otro error al abrir el puerto → error con mensaje", async () => {
+  const r = await connectBoard(() => {}, { createTransport: () => Promise.reject(new DOMException("Failed to open serial port.", "NetworkError")) });
+  expect(r).toMatchObject({ ok: false, reason: "error" });
+});
+
+test("conexión exitosa: traduce eventos, configura y arranca el latido", async () => {
+  const dev = fakeDevice();
+  const got: BoardEvent[] = [];
+  dev.configure.mockImplementation(async () => {
+    dev.events.onDeviceStatus.dispatch(Types.DeviceStatusEnum.DeviceConfiguring);
+    dev.events.onMyNodeInfo.dispatch({ myNodeNum: 42 });
+    dev.events.onDeviceMetadataPacket.dispatch({ id: 1, data: { firmwareVersion: "2.7.26" } });
+    dev.events.onChannelPacket.dispatch({ index: 0, role: Protobuf.Channel.Channel_Role.PRIMARY });
+    dev.events.onDeviceStatus.dispatch(Types.DeviceStatusEnum.DeviceConfigured);
+    return 1;
+  });
+  const r = await connectBoard((e) => got.push(e), { createTransport: async () => transport, createDevice: () => dev as unknown as MeshDevice, timeoutMs: 1000 });
+  expect(r.ok).toBe(true);
+  expect(got.map((e) => e.kind)).toEqual(["status", "myNodeInfo", "metadata", "channel", "status"]);
+  expect(got[2]).toMatchObject({ kind: "metadata", metadata: { firmwareVersion: "2.7.26" } });
+  expect(dev.setHeartbeatInterval).toHaveBeenCalled();
+  if (r.ok) { await r.session.disconnect(); expect(dev.disconnect).toHaveBeenCalled(); }
+});
+
+test("si la placa se estaba reiniciando, vuelve a pedir la configuración hasta que conteste", async () => {
+  const dev = fakeDevice();
+  let n = 0;
+  dev.configure.mockImplementation(async () => { if (++n === 3) answer(dev); return 1; });
+  const r = await connectBoard(() => {}, { createTransport: async () => transport, createDevice: () => dev as unknown as MeshDevice, timeoutMs: 1000, retryMs: 20 });
+  expect(r.ok).toBe(true);
+  expect(n).toBe(3);
+  await new Promise((res) => setTimeout(res, 60));
+  expect(n).toBe(3); // deja de insistir una vez conectada
+});
+
+test("al desconectar una placa ya desenchufada, igual libera el puerto", async () => {
+  const dev = fakeDevice();
+  dev.configure.mockImplementation(async () => { answer(dev); return 1; });
+  dev.disconnect.mockRejectedValue(new Error("stream roto"));
+  const closed = vi.fn(async () => {});
+  const r = await connectBoard(() => {}, { createTransport: async () => ({ ...transport, disconnect: closed }), createDevice: () => dev as unknown as MeshDevice, timeoutMs: 1000 });
+  if (!r.ok) throw new Error("debía conectar");
+  await expect(r.session.disconnect()).resolves.toBeUndefined();
+  expect(closed).toHaveBeenCalled();
+});
+
+test("si empieza a contestar pero no termina, lo explica y libera el puerto", async () => {
+  const dev = fakeDevice();
+  dev.configure.mockImplementation(async () => { dev.events.onMyNodeInfo.dispatch({ myNodeNum: 42 }); return 1; });
+  const r = await connectBoard(() => {}, { createTransport: async () => transport, createDevice: () => dev as unknown as MeshDevice, timeoutMs: 40 });
+  expect(r).toMatchObject({ ok: false, reason: "error" });
+  if (!r.ok) expect(r.message).toContain("no terminó de mandar su configuración");
+  expect(dev.disconnect).toHaveBeenCalled();
+});
+
+test("los logs de la librería no fallan en el navegador, donde Buffer no existe", () => {
+  const d = quietDevice({ toDevice: new WritableStream(), fromDevice: new ReadableStream(), disconnect: async () => {} } as Types.Transport);
+  vi.stubGlobal("Buffer", undefined);
+  try {
+    expect(() => d.log.warn("config desconocida", { a: 1 })).not.toThrow();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("por defecto espera más de los ~20 s que la placa real tarda en volver a contestar", async () => {
+  vi.useFakeTimers();
+  try {
+    const dev = fakeDevice();
+    setTimeout(() => answer(dev), 30_000);
+    const p = connectBoard(() => {}, { createTransport: async () => transport, createDevice: () => dev as unknown as MeshDevice });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect((await p).ok).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
