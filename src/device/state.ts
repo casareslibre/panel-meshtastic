@@ -18,6 +18,8 @@ export interface BoardState {
   lastError?: string;
   /** Nodos vistos (interno: para contar sin duplicar y resolver el propio). */
   nodes: Record<number, Protobuf.Mesh.NodeInfo>;
+  /** Cuántas veces arrancó la placa. */
+  rebootCount?: number;
   channels: Record<number, Protobuf.Channel.Channel>;
   /** Potencia del último paquete de cada placa: no viene en NodeInfo. */
   rssi: Record<number, number>;
@@ -83,7 +85,7 @@ export function reduce(state: BoardState, ev: BoardEvent): BoardState {
     case "status":
       return { ...state, status: statusFrom(ev.status, state.status) };
     case "myNodeInfo":
-      return withOwnNode({ ...state, myNodeNum: ev.info.myNodeNum });
+      return withOwnNode({ ...state, myNodeNum: ev.info.myNodeNum, rebootCount: ev.info.rebootCount });
     case "nodeInfo": {
       const lastHeard = Math.max(Math.min(ev.node.lastHeard ?? 0, Math.floor(Date.now() / 1000)), state.nodes[ev.node.num]?.lastHeard ?? 0);
       const nodes = { ...state.nodes, [ev.node.num]: { ...ev.node, lastHeard } };

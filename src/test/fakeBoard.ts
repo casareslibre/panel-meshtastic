@@ -46,6 +46,10 @@ export function fakeBoard(events: BoardEvent[] = loadEvents()) {
     sendPacket: vi.fn(async (..._a: unknown[]) => 1),
     configure: vi.fn(async () => 1),
     setConfig: vi.fn(async (_c: unknown) => 1),
+    /** La placa real lo cuenta al releer la configuración. */
+    setChannel: vi.fn(async (channel: Protobuf.Channel.Channel) => { emit({ kind: "channel", channel }); return 1; }),
+    setFixedPosition: vi.fn(async (_lat: number, _lon: number) => 1),
+    removeFixedPosition: vi.fn(async () => 1),
     setOwner: vi.fn(async (_u: unknown) => 1),
     commitEditSettings: vi.fn(async () => 1),
     reboot: vi.fn(async (_s: number) => 1),

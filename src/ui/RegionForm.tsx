@@ -2,14 +2,14 @@ import { useState } from "preact/hooks";
 import { Protobuf } from "@meshtastic/core";
 import { saveRegion } from "../device/actions";
 import { regionLabel } from "../domain/describe";
-import { CASARES_LIBRE } from "../domain/network";
+import { CASARES_LIBRE, type NetworkProfile } from "../domain/network";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { Board } from "./useBoard";
 
 const Region = Protobuf.Config.Config_LoRaConfig_RegionCode;
 const REGIONS = Object.values(Region).filter((v): v is number => typeof v === "number" && v !== Region.UNSET);
 
-export function RegionForm({ board, disabled }: { board: Board; disabled: boolean }) {
+export function RegionForm({ board, disabled, profile = CASARES_LIBRE }: { board: Board; disabled: boolean; profile?: NetworkProfile }) {
   const lora = board.state.loraConfig;
   const [edited, setEdited] = useState<number | undefined>();
   const [confirming, setConfirming] = useState(false);
@@ -30,7 +30,7 @@ export function RegionForm({ board, disabled }: { board: Board; disabled: boolea
         {lora.region === Region.UNSET && <option value={String(Region.UNSET)}>Elegí una región</option>}
         {REGIONS.map((r) => <option key={r} value={String(r)}>{regionLabel(r)}</option>)}
       </select>
-      <p class="ayuda">Define en qué frecuencias habla la placa. La red CasaresLibre usa {regionLabel(CASARES_LIBRE.region)}: todas tienen que usar la misma.</p>
+      <p class="ayuda">Define en qué frecuencias habla la placa. La red CasaresLibre usa {regionLabel(profile.region)}: todas tienen que usar la misma.</p>
       <div class="acciones">
         <button class="principal" disabled={disabled || selected === lora.region} onClick={() => setConfirming(true)}>Guardar</button>
       </div>

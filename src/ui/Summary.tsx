@@ -1,13 +1,13 @@
 import type { BoardState } from "../device/state";
 import { describeBattery, describeChannelUse } from "../domain/describe";
 import { FLASHER_URL, isFirmwareSupported } from "../domain/firmware";
-import { checkNetwork, type Mismatch } from "../domain/network";
+import { CASARES_LIBRE, checkNetwork, type Mismatch, type NetworkProfile } from "../domain/network";
 import { roleLabel, roleTechName } from "../domain/roles";
 
-const FIELD: Record<Mismatch["field"], string> = { region: "Región", modemPreset: "Modo de radio", hopLimit: "Saltos", frequency: "Frecuencia", channel: "Canal principal" };
+export const FIELD: Record<Mismatch["field"], string> = { region: "Región", modemPreset: "Modo de radio", hopLimit: "Saltos", frequency: "Frecuencia", channel: "Canal principal" };
 
-export function Summary({ state }: { state: BoardState }) {
-  const diffs = state.loraConfig && state.primaryChannel ? checkNetwork(state.loraConfig, state.primaryChannel) : undefined;
+export function Summary({ state, profile = CASARES_LIBRE }: { state: BoardState; profile?: NetworkProfile }) {
+  const diffs = state.loraConfig && state.primaryChannel ? checkNetwork(state.loraConfig, state.primaryChannel, profile) : undefined;
   const role = state.deviceConfig?.role;
   return (
     <section class="tarjeta" aria-labelledby="t-resumen">

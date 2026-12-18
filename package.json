@@ -13,13 +13,17 @@
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0",
     "@meshtastic/core": "2.6.7",
-    "preact": "11.3.0"
+    "jsqr": "1.4.0",
+    "leaflet": "1.9.4",
+    "preact": "11.3.0",
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "@meshtastic/protobufs": "2.7.26",
     "@preact/preset-vite": "^2.10.6",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/preact": "^3.2.6",
+    "@types/leaflet": "1.9.23",
     "@types/node": "26.6.12",
     "@types/w3c-web-serial": "^1.0.9",
     "jsdom": "^31.3.0",

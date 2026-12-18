@@ -36,7 +36,7 @@ export function Nodes({ board, active, disabled, onWrite }: { board: Board; acti
             <label for="buscar">Buscar placa</label>
             <input id="buscar" type="text" value={search} onInput={(e) => setSearch(e.currentTarget.value)} />
           </div>
-          {!located && <p class="ayuda">Tu placa no tiene ubicación, así que no se pueden calcular las distancias.</p>}
+          {!located && <p class="ayuda">Tu placa no tiene ubicación, así que no se pueden calcular las distancias. Podés marcarla en la pestaña Mapa.</p>}
           {shown.length === 0 && <p>Ninguna placa coincide con la búsqueda.</p>}
           <ul class="placas">
             {shown.map((n) => {

@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { MeshDevice } from "@meshtastic/core";
-import { sendMessage, setBoardTime, setFavorite, type SaveResult } from "../device/actions";
+import { SaveError, closeEdit, sendMessage, setBoardTime, setFavorite, type SaveResult } from "../device/actions";
 import { connectBoard, type BoardSession, type ConnectDeps } from "../device/connection";
-import { reduceMessages, type ConversationId, type MessageEvent, type StoredMessage } from "../device/messages";
+import { channelConversation, reduceMessages, stampChannel, type ConversationId, type MessageEvent, type StoredMessage } from "../device/messages";
 import { loadMessages, saveMessages } from "../device/messageStore";
 import { initialState, reduce, type BoardEvent, type BoardState } from "../device/state";
+import { isActive } from "../domain/channels";
+import { clearEdit, markEdit, mayHaveOpenEdit } from "../device/openEdit";
 import { openSerialTransport } from "../device/serialTransport";
 
 export interface Message { kind: "error" | "info"; text: string }
+
+export interface SaveOptions { /** false: un cambio que no reinicia la placa. */ reboots?: boolean }
 
 export interface Board {
   state: BoardState;
@@ -21,7 +25,7 @@ export interface Board {
   connect(): Promise<void>;
   disconnect(): Promise<void>;
   /** Ejecuta un cambio en la placa y después relee la configuración. Devuelve si salió bien. */
-  save(action: (device: MeshDevice) => Promise<SaveResult>, okText: string): Promise<boolean>;
+  save(action: (device: MeshDevice) => Promise<SaveResult>, okText: string, options?: SaveOptions): Promise<boolean>;
   /** Historial de la placa conectada, guardado en este navegador. */
   messages: StoredMessage[];
   sendText(conversation: ConversationId, text: string): void;
@@ -37,10 +41,15 @@ export const REBOOT_TEXT = "La placa se está reiniciando para aplicar el cambio
 
 const UNCONFIRMED_TEXT = "La placa no confirmó el cambio. Reiniciala, volvé a conectarla y fijate si quedó guardado.";
 const REJECTED_TEXT = "La placa no aceptó el cambio. Probá de nuevo.";
+const CUT_TEXT = "Se desconectó la placa a mitad de un cambio. Volvé a conectarla y fijate qué quedó guardado.";
+const OPEN_EDIT_TEXT = "La placa tenía un cambio anterior sin terminar y se está reiniciando para cerrarlo. Cuando vuelva, probá de nuevo.";
 const SILENT_TEXT = "La placa dejó de contestar. Tocá Desconectar y volvé a conectarla.";
 
 export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
-  const [state, setState] = useState<BoardState>(initialState);
+  const [state, setStateNow] = useState<BoardState>(initialState);
+  /** Estado al día aunque todavía no se haya redibujado. */
+  const latest = useRef(state);
+  const setState = useCallback((next: BoardState) => { latest.current = next; setStateNow(next); }, []);
   const [loaded, setLoaded] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [wasConnected, setWasConnected] = useState(false);
@@ -52,16 +61,18 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
   const generation = useRef(0);
   /** Hasta cuándo (ms) una desconexión se interpreta como el reinicio por un cambio guardado. */
   const rebootUntil = useRef(0);
+  /** Hay un cambio en curso que no debería reiniciar la placa. */
+  const quietSave = useRef(false);
   const cancelAutoReconnect = useRef<() => void>(() => {});
 
   const [messages, setMessages] = useState<StoredMessage[]>([]);
-  /** Historial vigente. `early` junta lo que llega antes de saber cuál es la placa propia. */
+  /** Historial vigente. `early` junta lo que llega antes de conocer la placa propia y sus canales. */
   const chat = useRef<{ me?: number; list: StoredMessage[]; early: MessageEvent[] }>({ list: [], early: [] });
 
   const onChat = useCallback((ev: MessageEvent) => {
     const c = chat.current;
     if (c.me === undefined) { c.early.push(ev); return; }
-    const list = reduceMessages(c.list, ev, c.me);
+    const list = reduceMessages(c.list, ev.kind === "message" ? { ...ev, message: stampChannel(ev.message, latest.current.channels) } : ev, c.me);
     if (list === c.list) return;
     c.list = list;
     saveMessages(c.me, list);
@@ -71,27 +82,35 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
   const openChat = useCallback((me: number) => {
     if (chat.current.me === me) return;
     const { early } = chat.current;
-    chat.current = { me, list: loadMessages(me), early: [] };
+    const saved = loadMessages(me);
+    // Lo guardado antes de la etapa 3 solo tenía el número del canal.
+    const list = saved.map((m) => stampChannel(m, latest.current.channels));
+    if (list.some((m, i) => m !== saved[i])) saveMessages(me, list);
+    chat.current = { me, list, early: [] };
     setMessages(chat.current.list);
     early.forEach(onChat);
   }, [onChat]);
 
   const closeChat = useCallback(() => {
+    // Si se cortó antes de terminar, lo que la placa ya entregó no se pierde.
+    const { early } = chat.current;
+    if (latest.current.myNodeNum !== undefined && early.length) openChat(latest.current.myNodeNum);
     if (chat.current.me !== undefined) onChat({ kind: "connectionLost" });
     chat.current = { list: [], early: [] };
     setMessages([]);
-  }, [onChat]);
+  }, [onChat, openChat]);
 
   const start = useCallback(async (deps?: ConnectDeps, afterReboot = false) => {
     cancelAutoReconnect.current();
     const gen = ++generation.current;
     let ready = false;
     rebootUntil.current = 0;
+    quietSave.current = false;
     setConnecting(true);
     setMessage(undefined);
     setLoaded(false);
-    setState(initialState);
     closeChat();
+    setState(initialState);
 
     const onLost = () => {
       generation.current++;
@@ -100,24 +119,23 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
       void s?.disconnect();
       setLoaded(false);
       setSaving(false);
-      setState(initialState);
       closeChat();
+      setState(initialState);
       if (Date.now() < rebootUntil.current) {
         setMessage({ kind: "info", text: REBOOT_TEXT });
         waitForPort();
       } else {
-        setMessage({ kind: "error", text: "Se desconectó la placa. Revisá el cable y volvé a conectar." });
+        setMessage({ kind: "error", text: quietSave.current ? CUT_TEXT : "Se desconectó la placa. Revisá el cable y volvé a conectar." });
       }
     };
 
     const onEvent = (ev: BoardEvent) => {
       if (gen !== generation.current) return;
-      setState((s) => reduce(s, ev));
-      if (ev.kind === "myNodeInfo") openChat(ev.info.myNodeNum);
+      setState(reduce(latest.current, ev));
       if (ev.kind === "message" || ev.kind === "ack") onChat(ev);
       if (ev.kind === "status") {
         const status = reduce(initialState, ev).status;
-        if (status === "listo") { ready = true; setLoaded(true); setWasConnected(true); }
+        if (status === "listo") { ready = true; if (latest.current.myNodeNum !== undefined) openChat(latest.current.myNodeNum); setLoaded(true); setWasConnected(true); }
         if (status === "desconectado" && ready) onLost();
       }
     };
@@ -135,6 +153,7 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
       setBoardTime(r.session.device).catch(() => {});
     } else {
       generation.current++;
+      closeChat();
       setState(initialState);
       if (afterReboot && r.reason === "desconectada") {
         setMessage({ kind: "info", text: REBOOT_TEXT });
@@ -166,36 +185,48 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
     session.current = undefined;
     setLoaded(false);
     setSaving(false);
-    setState(initialState);
     closeChat();
+    setState(initialState);
     setMessage({ kind: "info", text: "Listo, desconectaste la placa. Si la volvés a conectar, puede tardar unos 20 segundos en contestar: es normal." });
     await s?.disconnect();
   }, []);
 
-  const save = useCallback(async (action: (device: MeshDevice) => Promise<SaveResult>, okText: string) => {
+  const save = useCallback(async (action: (device: MeshDevice) => Promise<SaveResult>, okText: string, { reboots = true }: SaveOptions = {}) => {
     const s = session.current;
     if (!s) return false;
     const gen = generation.current;
+    const { myNodeNum: me = 0, rebootCount } = latest.current;
+    const closing = !reboots && mayHaveOpenEdit(me, rebootCount);
+    if (reboots) markEdit(me, rebootCount);
     setSaving(true);
     setMessage(undefined);
-    rebootUntil.current = Infinity;
+    quietSave.current = !reboots && !closing;
+    rebootUntil.current = quietSave.current ? 0 : Infinity;
     try {
+      if (closing) {
+        if ((await closeEdit(s.device)) === "confirmado") clearEdit(me);
+        throw new SaveError(OPEN_EDIT_TEXT);
+      }
       const result = await action(s.device);
+      if (reboots && result === "confirmado") clearEdit(me);
       if (gen !== generation.current) return true; // se reinició: ya se avisó
-      rebootUntil.current = Date.now() + REBOOT_WINDOW_MS;
+      if (reboots) rebootUntil.current = Date.now() + REBOOT_WINDOW_MS;
       setMessage(result === "confirmado" ? { kind: "info", text: okText } : { kind: "error", text: UNCONFIRMED_TEXT });
       // Relee la placa para mostrar lo que tiene ahora.
       void s.reload().then((ok) => {
         if (!ok && gen === generation.current) setMessage({ kind: "error", text: SILENT_TEXT });
       });
       return true;
-    } catch {
+    } catch (e) {
       if (gen !== generation.current) return false;
-      rebootUntil.current = 0;
-      setMessage({ kind: "error", text: REJECTED_TEXT });
+      // Aunque haya fallado, cerrar la edición reinicia la placa.
+      if (reboots || closing) rebootUntil.current = Date.now() + REBOOT_WINDOW_MS;
+      setMessage({ kind: "error", text: e instanceof SaveError ? e.message : REJECTED_TEXT });
+      // Pudo quedar hecho en parte: muestra lo que la placa tiene de verdad.
+      void s.reload().catch(() => false);
       return false;
     } finally {
-      if (gen === generation.current) setSaving(false);
+      if (gen === generation.current) { quietSave.current = false; setSaving(false); }
     }
   }, []);
 
@@ -206,20 +237,18 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
     return () => window.removeEventListener("pagehide", onHide);
   }, []);
 
-  const latest = useRef(state);
-  latest.current = state;
-
   const sendText = useCallback((conversation: ConversationId, text: string) => {
     const s = session.current;
     if (!s) return;
     const gen = generation.current;
-    const [kind, n] = conversation.split(":");
-    const num = Number(n);
     const onFail = (id: number, error?: number) => {
       if (gen === generation.current) onChat({ kind: "sendFailed", id, error });
     };
-    if (kind === "canal") sendMessage(s.device, text, "broadcast", num, onFail);
-    else {
+    if (conversation.startsWith("canal:")) {
+      const ch = Object.values(latest.current.channels).find((c) => isActive(c) && channelConversation(c) === conversation);
+      if (ch) sendMessage(s.device, text, "broadcast", ch.index, onFail);
+    } else {
+      const num = Number(conversation.slice("nodo:".length));
       const { nodes, myNodeNum = 0 } = latest.current;
       // En modo radioaficionado el firmware no cifra.
       const key = nodes[myNodeNum]?.user?.isLicensed ? undefined : nodes[num]?.user?.publicKey;
@@ -236,7 +265,7 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
     const gen = generation.current;
     const favorite = !latest.current.nodes[num]?.isFavorite;
     // Se marca enseguida y se deshace si la placa no acepta.
-    const mark = (value: boolean) => setState((st) => reduce(st, { kind: "favorite", num, favorite: value }));
+    const mark = (value: boolean) => setState(reduce(latest.current, { kind: "favorite", num, favorite: value }));
     mark(favorite);
     try {
       await setFavorite(s.device, num, favorite);

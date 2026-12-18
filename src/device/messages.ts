@@ -1,4 +1,5 @@
 import { Protobuf } from "@meshtastic/core";
+import { channelId, isActive } from "../domain/channels";
 import { BROADCAST, type ChatMessage, type PacketEvent } from "./packets";
 
 /**
@@ -12,9 +13,13 @@ export interface StoredMessage extends ChatMessage {
   delivery?: Delivery;
   error?: number;
   read: boolean;
+  /** Identidad del canal: el número puede pasar a ser de otro. Falta si no se conoce. */
+  channelId?: string;
+  channelName?: string;
 }
 
-export type ConversationId = `canal:${number}` | `nodo:${number}`;
+/** `canal:<channelId>`, o `canal:#<número>` si no se sabe qué canal era. */
+export type ConversationId = `canal:${string}` | `nodo:${number}`;
 
 export type MessageEvent =
   | PacketEvent
@@ -25,9 +30,24 @@ export type MessageEvent =
 
 const E = Protobuf.Mesh.Routing_Error;
 
-export function conversationOf(m: ChatMessage, me: number): ConversationId {
-  if (m.to === BROADCAST) return `canal:${m.channel}`;
+export function conversationOf(m: ChatMessage & { channelId?: string }, me: number): ConversationId {
+  if (m.to === BROADCAST) return `canal:${m.channelId ?? `#${m.channel}`}`;
   return `nodo:${m.from === me ? m.to : m.from}`;
+}
+
+type Channels = Record<number, Protobuf.Channel.Channel>;
+
+export function channelConversation(ch: Protobuf.Channel.Channel): ConversationId {
+  return `canal:${ch.settings ? channelId(ch.settings) : `#${ch.index}`}`;
+}
+
+/** Anota a qué canal pertenece, según los canales de ahora. */
+export function stampChannel<T extends ChatMessage & { channelId?: string }>(m: T, channels: Channels): T {
+  const ch = channels[m.channel];
+  if (m.to !== BROADCAST || m.channelId || !ch) return m;
+  // Ese lugar está vacío: queda marcado para que no pase a un canal que se cree después.
+  if (!isActive(ch) || !ch.settings) return { ...m, channelId: `#${m.channel}` };
+  return { ...m, channelId: channelId(ch.settings), channelName: ch.settings.name };
 }
 
 function nextDelivery(m: StoredMessage, confirmedBy: number | undefined, error: number | undefined): Delivery {

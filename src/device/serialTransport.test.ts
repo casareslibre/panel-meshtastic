@@ -63,3 +63,20 @@ test("releer la configuración avisa si la placa no contesta", async () => {
   expect(await r.session.reload()).toBe(false);
   await r.session.disconnect();
 });
+
+test("si quedó una conexión anterior con el puerto tomado, la cierra y conecta igual", async () => {
+  const port = new FakeSerialPort();
+  const status: number[] = [];
+  const first = await connect(port, (e) => { if (e.kind === "status") status.push(e.status); });
+  expect(first.ok).toBe(true);
+  const second = await connect(port);
+  expect(second).toMatchObject({ ok: true });
+  expect(status.at(-1)).toBe(Types.DeviceStatusEnum.DeviceDisconnected);
+  if (first.ok) await first.session.disconnect(); // la vieja ya no puede cerrar el puerto de la nueva
+  expect(port.isOpen).toBe(true);
+  if (second.ok) {
+    expect(await second.session.reload()).toBe(true);
+    await second.session.disconnect();
+  }
+  expect(port.isOpen).toBe(false);
+});

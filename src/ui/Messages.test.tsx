@@ -133,7 +133,7 @@ describe("avisos de quién puede leer", () => {
   const direct = incoming({ to: MY_NUM });
   test("canal con la clave por defecto", async () => {
     await chat();
-    expect(screen.getByText("Lo puede leer cualquiera que tenga una placa Meshtastic cerca.")).toBeInTheDocument();
+    expect(within(screen.getByRole("tabpanel", { name: /Mensajes/ })).getByText("Lo puede leer cualquiera que tenga una placa Meshtastic cerca.")).toBeInTheDocument();
   });
   test("canal con clave propia", async () => {
     await chat([], loadEvents({ psk: new Array(32).fill(7) }));
@@ -180,7 +180,7 @@ test("borrar la conversación pide confirmación y aclara que se borra solo en e
   expect(loadMessages(MY_NUM)).toEqual([]);
 });
 test("muestra los otros canales activos", async () => {
-  await chat([{ kind: "channel", channel: { index: 1, role: 2, settings: { name: "Clima", psk: new Uint8Array(32) } } as any }, { kind: "channel", channel: { index: 2, role: 0 } as any }]);
+  await chat([{ kind: "channel", channel: { index: 1, role: 2, settings: { name: "Clima", psk: new Uint8Array(32).fill(6) } } as any }, { kind: "channel", channel: { index: 2, role: 0 } as any }]);
   const nav = within(screen.getByRole("navigation", { name: "Conversaciones" }));
   expect(nav.getAllByRole("button")).toHaveLength(2);
   expect(nav.getByRole("button", { name: /Clima/ })).toBeInTheDocument();
@@ -258,4 +258,17 @@ describe("detalles de uso", () => {
     await click(tab(/Mi placa/));
     expect(document.querySelectorAll(".globo")).toHaveLength(0);
   });
+});
+
+test("un canal reemplazado conserva sus mensajes aparte y no deja escribir", async () => {
+  const channel = (name: string, k: number): BoardEvent => ({ kind: "channel", channel: { index: 1, role: 2, settings: { name, psk: new Uint8Array(32).fill(k) } } as any });
+  const b = await chat([channel("Clima", 1), incoming({ channel: 1, text: "llueve" })]);
+  await act(async () => b.emit(channel("Vecinos", 2)));
+  await pick(/Clima/);
+  expect(screen.getByRole("heading", { name: "Clima (canal que ya no está)" })).toBeInTheDocument();
+  expect(log().getByText("llueve")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Mensaje")).toBeNull();
+  await pick(/Vecinos/);
+  expect(log().queryByText("llueve")).toBeNull();
+  expect(field()).toBeInTheDocument();
 });

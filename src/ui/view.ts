@@ -1,13 +1,13 @@
 import type { ConversationId } from "../device/messages";
 
-export type TabId = "placa" | "mensajes" | "placas";
+export type TabId = "placa" | "mensajes" | "placas" | "canales" | "mapa";
 
 /** Lo que se estaba haciendo en el panel. Vive en App para sobrevivir a un reinicio de la placa. */
 export interface View {
   tab: TabId;
-  conversation: ConversationId;
+  /** Sin elegir: el canal principal. */
+  conversation?: ConversationId;
   drafts: Record<ConversationId, string>;
 }
 
-export const GENERAL: ConversationId = "canal:0";
-export const initialView: View = { tab: "placa", conversation: GENERAL, drafts: {} };
+export const initialView: View = { tab: "placa", drafts: {} };

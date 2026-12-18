@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "preact/hooks";
+import { Modal } from "./Modal";
 
 interface Props {
   title: string;
@@ -11,12 +11,8 @@ interface Props {
 }
 
 export function ConfirmDialog({ title, before, after, consequence, confirmText = "Sí, cambiar", onConfirm, onCancel }: Props) {
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { cancelRef.current?.focus(); }, []);
   return (
-    <div class="fondo-dialogo">
-      <div class="dialogo" role="dialog" aria-modal="true" aria-label={title} onKeyDown={(e) => { if (e.key === "Escape") onCancel(); }}>
-        <h2>{title}</h2>
+    <Modal title={title} onClose={onCancel}>
         {before !== undefined && after !== undefined && (
           <dl>
             <dt>Antes</dt><dd>{before}</dd>
@@ -25,10 +21,9 @@ export function ConfirmDialog({ title, before, after, consequence, confirmText =
         )}
         <p class="aviso">{consequence}</p>
         <div class="acciones">
-          <button ref={cancelRef} onClick={onCancel}>Cancelar</button>
+          <button data-inicial onClick={onCancel}>Cancelar</button>
           <button class="principal" onClick={onConfirm}>{confirmText}</button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

@@ -6,7 +6,10 @@ import { loadMessages, saveMessages } from "../device/messageStore";
 import { readPacket } from "../device/packets";
 import type { BoardEvent } from "../device/state";
 import { fakeBoard, loadEvents, mockSerial, removeSerial } from "../test/fakeBoard";
-import { MY_NUM, textPacket } from "../test/fixtures";
+import { channelId } from "../domain/channels";
+import { MY_NUM, primaryChannel, textPacket } from "../test/fixtures";
+
+const GENERAL = `canal:${channelId(primaryChannel().settings!)}` as const;
 
 beforeEach(() => { mockSerial(); localStorage.clear(); });
 afterEach(() => { cleanup(); removeSerial(); });
@@ -41,7 +44,7 @@ test("un mensaje recibido se guarda, y sigue después de volver a conectar sin r
 });
 test("al desenchufar, lo que estaba enviando queda sin confirmar", async () => {
   const { b, board } = await open();
-  await act(async () => board().sendText("canal:0", "hola"));
+  await act(async () => board().sendText(GENERAL, "hola"));
   expect(board().messages[0].delivery).toBe("enviando");
   await act(async () => b.unplug());
   expect(loadMessages(MY_NUM)[0].delivery).toBe("sin-confirmar");
@@ -67,7 +70,7 @@ test("los eventos y fallos tardíos de una conexión vieja no tocan la nueva", a
   let reject!: (e: unknown) => void;
   const real = b.device.sendText.getMockImplementation()!;
   b.device.sendText.mockImplementationOnce((...a) => { void real(...a); return new Promise((_r, rej) => { reject = rej; }); });
-  await act(async () => board().sendText("canal:0", "hola"));
+  await act(async () => board().sendText(GENERAL, "hola"));
   await act(async () => { await board().disconnect(); });
   await act(async () => { await board().connect(); });
   await act(async () => { reject({ error: 9 }); b.connections[0](incoming({ id: 70, text: "viejo" })); });
@@ -82,7 +85,7 @@ test("si el puerto falla, el mensaje queda como no enviado", async () => {
   const { b, board } = await open();
   const real = b.device.sendText.getMockImplementation()!;
   b.device.sendText.mockImplementation((...a) => { void real(...a); return Promise.reject(new Error("puerto")); });
-  await act(async () => { board().sendText("canal:0", "hola"); });
+  await act(async () => { board().sendText(GENERAL, "hola"); });
   expect(board().messages[0].delivery).toBe("fallo");
 });
 test("al conectar pone en hora la placa una vez, y si falla no molesta", async () => {
@@ -106,8 +109,85 @@ test("favorita: se marca, y si la placa no acepta vuelve atrás y avisa", async 
 test("leer y borrar una conversación se guarda", async () => {
   const { b, board } = await open();
   await act(async () => b.emit(incoming({})));
-  await act(async () => board().markRead("canal:0"));
+  await act(async () => board().markRead(GENERAL));
   expect(loadMessages(MY_NUM)[0].read).toBe(true);
-  await act(async () => board().clearConversation("canal:0"));
+  await act(async () => board().clearConversation(GENERAL));
   expect(loadMessages(MY_NUM)).toEqual([]);
+});
+
+describe("canales e historial", () => {
+  const settings = (name: string, k = 1) => ({ name, psk: new Uint8Array(32).fill(k) }) as any;
+  const channel = (index: number, name: string, k = 1, role = 2): BoardEvent => ({ kind: "channel", channel: { index, role, settings: settings(name, k) } as any });
+  const id = (name: string, k = 1) => `canal:${channelId(settings(name, k))}` as const;
+
+  test("un mensaje que llega antes que los canales queda en el suyo", async () => {
+    const ev = loadEvents();
+    const { board } = await open(fakeBoard([ev[1], incoming({ channel: 1, text: "temprano" }), ...ev.slice(2, -1), channel(1, "Clima"), ev[ev.length - 1]]));
+    expect(board().messages[0]).toMatchObject({ channelId: channelId(settings("Clima")), channelName: "Clima" });
+  });
+  test("el historial de la etapa 2 se asigna al canal que hoy tiene ese número", async () => {
+    saveMessages(MY_NUM, [{ ...stored("viejo"), channel: 1 }, stored("general")]);
+    const { board } = await open(fakeBoard([...loadEvents().slice(0, -1), channel(1, "Clima"), loadEvents().at(-1)!]));
+    expect(board().messages.map((m) => m.channelId)).toEqual([channelId(settings("Clima")), channelId(primaryChannel().settings!)]);
+    expect(loadMessages(MY_NUM)[0].channelName).toBe("Clima");
+  });
+  test("al reemplazar un canal, los mensajes nuevos van aparte y se manda por el número actual", async () => {
+    const { b, board } = await open();
+    await act(async () => { b.emit(channel(1, "Clima")); b.emit(incoming({ id: 1, channel: 1 })); b.emit(channel(1, "Otro", 2)); b.emit(incoming({ id: 2, channel: 1 })); b.emit(channel(2, "Clima")); });
+    expect(board().messages.map((m) => m.channelName)).toEqual(["Clima", "Otro"]);
+    await act(async () => board().sendText(id("Clima"), "hola"));
+    expect(b.device.sendText).toHaveBeenCalledWith("hola", "broadcast", true, 2);
+  });
+  test("lo guardado de un lugar vacío nunca pasa a un canal creado después", async () => {
+    saveMessages(MY_NUM, [{ ...stored("viejo"), channel: 1 }]);
+    const ev = [...loadEvents().slice(0, -1), channel(1, "", 1, 0), loadEvents().at(-1)!];
+    const first = await open(fakeBoard(ev));
+    await act(async () => first.b.emit(incoming({ id: 9, channel: 1, text: "suelto" })));
+    await act(async () => { await first.board().disconnect(); });
+    cleanup();
+    const { board } = await open(fakeBoard([...loadEvents().slice(0, -1), channel(1, "Privado"), loadEvents().at(-1)!]));
+    expect(board().messages.map((m) => m.channelId)).toEqual(["#1", "#1"]);
+  });
+  test("no manda por un canal que ya no está", async () => {
+    const { b, board } = await open();
+    await act(async () => board().sendText(id("Clima"), "hola"));
+    expect(b.device.sendText).not.toHaveBeenCalled();
+  });
+});
+
+describe("guardar y reinicios", () => {
+  const never = () => new Promise<never>(() => {});
+  const withReboots = (n: number) => loadEvents().map((e) => (e.kind === "myNodeInfo" ? { ...e, info: { ...e.info, rebootCount: n } as any } : e));
+  test("cortar el cable al guardar un canal no dice que se está reiniciando", async () => {
+    const { b, board } = await open();
+    await act(async () => { void board().save(never, "ok", { reboots: false }); });
+    await act(async () => b.unplug());
+    expect(board().message?.text).toMatch(/a mitad de un cambio/);
+  });
+  test("si un cambio falló pero la placa se reinicia igual, lo explica", async () => {
+    const { b, board } = await open();
+    await act(async () => { await board().save(async () => { throw new Error("x"); }, "ok"); });
+    await act(async () => b.unplug());
+    expect(board().message?.text).toMatch(/reiniciando/);
+  });
+  test("con una edición que quedó abierta, la cierra antes de guardar un canal", async () => {
+    const first = await open(fakeBoard(withReboots(5)));
+    await act(async () => { void first.board().save(never, "ok"); });
+    await act(async () => first.b.unplug());
+    cleanup();
+    const { b, board } = await open(fakeBoard(withReboots(5)));
+    const action = vi.fn(async () => "confirmado" as const);
+    await act(async () => { expect(await board().save(action, "ok", { reboots: false })).toBe(false); });
+    expect(action).not.toHaveBeenCalled();
+    expect(b.device.commitEditSettings).toHaveBeenCalled();
+    expect(board().message?.text).toMatch(/cambio anterior/);
+  });
+  test("si en el medio se reinició, no hace falta", async () => {
+    const first = await open(fakeBoard(withReboots(5)));
+    await act(async () => { void first.board().save(never, "ok"); });
+    await act(async () => first.b.unplug());
+    cleanup();
+    const { board } = await open(fakeBoard(withReboots(6)));
+    await act(async () => { expect(await board().save(async () => "confirmado", "ok", { reboots: false })).toBe(true); });
+  });
 });

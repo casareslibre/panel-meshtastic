@@ -126,3 +126,26 @@ test("isPublicChannel: sin clave, clave corta o la de fábrica son públicas; el
   expect(isPublicChannel(ch(2, []), ch(1, own))).toBe(false);
   expect(isPublicChannel(ch(2, []), ch(1, [1]))).toBe(true);
 });
+
+describe("frecuencia según el modo", () => {
+  const P = Protobuf.Config.Config_LoRaConfig_ModemPreset;
+  const profile = (modemPreset: number, channelNum = 0, name = "") => ({ ...CASARES_LIBRE, modemPreset, channelNum, primary: { name, psk: new Uint8Array([1]) } as any });
+  const fields = (l: object, c: any, p: any) => checkNetwork(loraConfig(l), c, p).map((m) => m.field);
+  test.each([[P.LONG_FAST, 20], [P.MEDIUM_FAST, 45], [P.MEDIUM_SLOW, 52], [P.SHORT_FAST, 68]])("modo %i: el automático equivale al %i", (modemPreset, channelNum) => {
+    expect(fields({ modemPreset, channelNum }, primaryChannel(), profile(modemPreset))).toEqual([]);
+    expect(fields({ modemPreset, channelNum: channelNum + 1 }, primaryChannel(), profile(modemPreset))).toEqual(["frequency"]);
+  });
+  test("20 no es el automático fuera de LongFast", () => {
+    expect(fields({ modemPreset: P.MEDIUM_FAST, channelNum: 20 }, primaryChannel(), profile(P.MEDIUM_FAST))).toEqual(["frequency"]);
+  });
+  test("sin nombre, el canal se llama como el modo", () => {
+    expect(fields({ modemPreset: P.MEDIUM_FAST }, primaryChannel([1], "LongFast"), profile(P.MEDIUM_FAST))).toContain("channel");
+    expect(fields({ modemPreset: P.MEDIUM_FAST }, primaryChannel([1], "MediumFast"), profile(P.MEDIUM_FAST))).toEqual([]);
+  });
+});
+test("las otras claves conocidas de Meshtastic y una vacía no son privadas", () => {
+  const full = [0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59, 0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69];
+  expect(isPublicChannel(primaryChannel([...full, 5]))).toBe(true);
+  expect(isPublicChannel(primaryChannel(new Array(32).fill(0)))).toBe(true);
+  expect(isPublicChannel(primaryChannel(new Array(32).fill(7)))).toBe(false);
+});

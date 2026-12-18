@@ -1,31 +1,37 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Protobuf } from "@meshtastic/core";
-import { conversationOf, unread, type ConversationId, type StoredMessage } from "../device/messages";
+import { channelConversation, conversationOf, unread, type ConversationId, type StoredMessage } from "../device/messages";
 import type { BoardState } from "../device/state";
+import { isActive } from "../domain/channels";
 import { MAX_MESSAGE_BYTES, messageBytes, validateMessage } from "../domain/messageText";
 import { isPublicChannel } from "../domain/network";
 import { deliveryText, nodeName } from "../domain/nodes";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { Board } from "./useBoard";
-import { GENERAL, type View } from "./view";
+import type { View } from "./view";
 
 const COUNTER_FROM = 150;
-const Role = Protobuf.Channel.Channel_Role;
 
-const split = (c: ConversationId) => { const [kind, n] = c.split(":"); return { direct: kind === "nodo", num: Number(n) }; };
+/** Placa de un directo; undefined si es un canal. */
+const directTo = (c: ConversationId) => (c.startsWith("nodo:") ? Number(c.slice(5)) : undefined);
+const channelOf = (c: ConversationId, state: BoardState) => Object.values(state.channels).find((ch) => isActive(ch) && channelConversation(ch) === c);
+const mainChannel = (state: BoardState): ConversationId => (state.primaryChannel ? channelConversation(state.primaryChannel) : "canal:#0");
 
-function title(c: ConversationId, state: BoardState): string {
-  const { direct, num } = split(c);
-  if (direct) return nodeName(num, state.nodes[num]);
-  return num === 0 ? "Canal general" : state.channels[num]?.settings?.name || `Canal ${num}`;
+function title(c: ConversationId, { state, messages }: Board): string {
+  const num = directTo(c);
+  if (num !== undefined) return nodeName(num, state.nodes[num]);
+  if (c === mainChannel(state)) return "Canal general";
+  const ch = channelOf(c, state);
+  if (ch) return ch.settings?.name || `Canal ${ch.index}`;
+  const old = messages.find((m) => conversationOf(m, state.myNodeNum ?? 0) === c);
+  return `${old?.channelName || (c.startsWith("canal:#") ? `Canal ${c.slice(7)}` : "Canal general anterior")} (canal que ya no está)`;
 }
 
 /** Quién puede leer lo que se escribe acá, y si se puede escribir. */
 function privacy(c: ConversationId, state: BoardState): { canWrite: boolean; text?: string } {
-  const { direct, num } = split(c);
-  if (!direct) {
-    const ch = state.channels[num];
-    if (!ch || ch.role === Role.DISABLED) return { canWrite: false, text: "Este canal no está activo en tu placa." };
+  const num = directTo(c);
+  if (num === undefined) {
+    const ch = channelOf(c, state);
+    if (!ch) return { canWrite: false, text: "Este canal no está activo en tu placa." };
     return { canWrite: true, text: isPublicChannel(ch, state.primaryChannel) ? "Lo puede leer cualquiera que tenga una placa Meshtastic cerca." : "Lo pueden leer las placas que tengan la clave de este canal." };
   }
   const user = state.nodes[num]?.user;
@@ -37,18 +43,19 @@ function privacy(c: ConversationId, state: BoardState): { canWrite: boolean; tex
 }
 
 /** Canal general, los demás canales activos y después lo último que se habló. */
-function conversations(board: Board, { conversation, drafts }: View): ConversationId[] {
+function conversations(board: Board, conversation: ConversationId, drafts: View["drafts"]): ConversationId[] {
   const { state, messages } = board;
   const last = new Map<ConversationId, number>();
   for (const m of messages) last.set(conversationOf(m, state.myNodeNum ?? 0), m.at);
   for (const ch of Object.values(state.channels)) {
-    const id: ConversationId = `canal:${ch.index}`;
-    if (ch.role === Role.SECONDARY && !last.has(id)) last.set(id, 0);
+    const id = channelConversation(ch);
+    if (isActive(ch) && !last.has(id)) last.set(id, 0);
   }
   const open = Object.keys(drafts).filter((c) => drafts[c as ConversationId].trim()) as ConversationId[];
   for (const c of [conversation, ...open]) if (!last.has(c)) last.set(c, Infinity);
-  last.delete(GENERAL);
-  return [GENERAL, ...[...last].sort((a, b) => b[1] - a[1]).map(([id]) => id)];
+  const main = mainChannel(state);
+  last.delete(main);
+  return [main, ...[...last].sort((a, b) => b[1] - a[1]).map(([id]) => id)];
 }
 
 // Se crean una sola vez: armar el formato en cada mensaje hacía lento al panel.
@@ -62,7 +69,7 @@ function when(at: number): string {
 
 function Bubble({ m, all, me, sender }: { m: StoredMessage; all: StoredMessage[]; me: number; sender: string }) {
   const mine = m.from === me;
-  const { direct } = split(conversationOf(m, me));
+  const direct = directTo(conversationOf(m, me)) !== undefined;
   const target = m.replyId === undefined ? undefined : all.find((x) => x.id === m.replyId);
   const quoted = target ? `«${target.text}»` : "un mensaje anterior";
   return (
@@ -89,8 +96,8 @@ interface Props {
 }
 
 export function Messages({ board, active, view, focusRequest, onSelect, onDraft }: Props) {
-  const { conversation, drafts } = view;
   const { state, messages, markRead } = board;
+  const { conversation = mainChannel(state), drafts } = view;
   const me = state.myNodeNum ?? 0;
   const [confirming, setConfirming] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
@@ -144,16 +151,16 @@ export function Messages({ board, active, view, focusRequest, onSelect, onDraft 
   return (
     <section class="tarjeta chat" aria-labelledby="t-chat">
       <nav class="conversaciones" aria-label="Conversaciones">
-        {conversations(board, view).map((c) => (
+        {conversations(board, conversation, drafts).map((c) => (
           <button key={c} aria-current={c === conversation} onClick={() => onSelect(c)}>
-            <span>{title(c, state)}</span>
+            <span>{title(c, board)}</span>
             {!!pending[c] && <span class="globito" aria-label={`${pending[c]} sin leer`}>{pending[c]}</span>}
           </button>
         ))}
       </nav>
       <div>
         <div class="titulo-chat">
-          <h2 id="t-chat">{title(conversation, state)}</h2>
+          <h2 id="t-chat">{title(conversation, board)}</h2>
           {list.length > 0 && <button class="discreto" onClick={() => setConfirming(true)}>Borrar conversación</button>}
         </div>
         {notice && <p class="ayuda">{notice}</p>}

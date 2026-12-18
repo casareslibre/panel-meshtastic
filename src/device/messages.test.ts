@@ -41,7 +41,7 @@ describe("estado de entrega", () => {
 
 describe("lista", () => {
   test("el mismo mensaje dos veces queda una vez y conserva leído", () => {
-    const l = run([got(), { kind: "read", conversation: "canal:0" }, got()]);
+    const l = run([got(), { kind: "read", conversation: "canal:#0" }, got()]);
     expect(l).toHaveLength(1);
     expect(l[0].read).toBe(true);
   });
@@ -52,14 +52,15 @@ describe("lista", () => {
   test("directo recibido y enviado caen en la misma conversación", () => {
     expect(conversationOf(msg({ from: ME, to: OTHER }), ME)).toBe("nodo:1002");
     expect(conversationOf(msg({ from: OTHER, to: ME }), ME)).toBe("nodo:1002");
-    expect(conversationOf(msg({ channel: 2 }), ME)).toBe("canal:2");
+    expect(conversationOf(msg({ channel: 2 }), ME)).toBe("canal:#2");
+    expect(conversationOf({ ...msg({ channel: 2 }), channelId: "Clima~a1" } as any, ME)).toBe("canal:Clima~a1");
   });
   test("cuenta no leídos por conversación, sin los propios", () => {
     const l = run([got({ id: 1 }), got({ id: 2 }), got({ id: 3, to: ME }), got({ id: 4, from: ME })]);
-    expect(unread(l, ME)).toEqual({ "canal:0": 2, "nodo:1002": 1 });
+    expect(unread(l, ME)).toEqual({ "canal:#0": 2, "nodo:1002": 1 });
   });
   test("clear borra solo esa conversación", () => {
-    expect(run([got({ id: 1 }), got({ id: 2, to: ME }), { kind: "clear", conversation: "canal:0" }]).map((m) => m.id)).toEqual([2]);
+    expect(run([got({ id: 1 }), got({ id: 2, to: ME }), { kind: "clear", conversation: "canal:#0" }]).map((m) => m.id)).toEqual([2]);
   });
   test("si nada cambia devuelve la misma lista", () => {
     const l = run([got()]);
