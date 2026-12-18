@@ -1,4 +1,6 @@
-import { MeshDevice, Types } from "@meshtastic/core";
+import { create, toBinary } from "@bufbuild/protobuf";
+import { MeshDevice, Protobuf, Types } from "@meshtastic/core";
+import { readPacket } from "./packets";
 import { requestSerialTransport } from "./serialTransport";
 import type { BoardEvent } from "./state";
 
@@ -35,6 +37,8 @@ export function quietDevice(t: Types.Transport): MeshDevice {
 }
 
 const DISCONNECT_MS = 2_000;
+const GOODBYE_MS = 300;
+const FLUSH_MS = 50;
 
 /** Una promesa que se cumple desde afuera. */
 function signal() {
@@ -52,8 +56,26 @@ async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
   return done;
 }
 
+/**
+ * Avisa que nos vamos. Si no, la placa cree hasta 15 minutos que seguimos acá,
+ * manda al puerto los mensajes que le llegan y se pierden.
+ */
+async function sayGoodbye(transport: Types.Transport): Promise<void> {
+  try {
+    const schema = (Protobuf.Mesh as any).ToRadioSchema;
+    const writer = transport.toDevice.getWriter();
+    const sent = writer.write(toBinary(schema, create(schema, { payloadVariant: { case: "disconnect", value: true } })));
+    await within(sent.catch(() => {}), GOODBYE_MS);
+    writer.releaseLock();
+    await new Promise((r) => setTimeout(r, FLUSH_MS)); // que salga por el cable antes de cerrar
+  } catch {
+    // La placa ya no está o el puerto está ocupado.
+  }
+}
+
 /** Cierra la conexión sin fallar ni colgarse, aunque la placa ya no esté. */
 async function safeDisconnect(device: MeshDevice, transport: Types.Transport): Promise<void> {
+  await sayGoodbye(transport);
   // Corta el latido y la cola de la librería; el puerto lo libera el transporte.
   device.disconnect().catch(() => {});
   await within(transport.disconnect().catch(() => {}), DISCONNECT_MS);
@@ -90,11 +112,20 @@ export async function connectBoard(onEvent: (ev: BoardEvent) => void, deps: Conn
     if (status === Types.DeviceStatusEnum.DeviceDisconnected) lost.fire();
     onEvent({ kind: "status", status });
   });
-  ev.onMyNodeInfo.subscribe((info) => { myInfo.fire(); onEvent({ kind: "myNodeInfo", info }); });
+  let me: number | undefined;
+  ev.onMyNodeInfo.subscribe((info) => { me = info.myNodeNum; myInfo.fire(); onEvent({ kind: "myNodeInfo", info }); });
   ev.onConfigPacket.subscribe((config) => onEvent({ kind: "config", config }));
   ev.onNodeInfoPacket.subscribe((node) => onEvent({ kind: "nodeInfo", node }));
   ev.onChannelPacket.subscribe((channel) => onEvent({ kind: "channel", channel }));
   ev.onDeviceMetadataPacket.subscribe((m) => onEvent({ kind: "metadata", metadata: m.data }));
+  ev.onMeshPacket.subscribe((p) => {
+    for (const e of readPacket(p)) if (e.kind !== "heard" || (e.num !== 0 && e.num !== me)) onEvent(e);
+  });
+  ev.onUserPacket.subscribe((m) => onEvent({ kind: "user", num: m.from, user: m.data }));
+  ev.onPositionPacket.subscribe((m) => onEvent({ kind: "position", num: m.from, position: m.data }));
+  ev.onTelemetryPacket.subscribe((m) => {
+    if (m.data.variant.case === "deviceMetrics") onEvent({ kind: "telemetry", num: m.from, metrics: m.data.variant.value });
+  });
 
   /** Pide la configuración hasta que se cumpla `goal`: los primeros pedidos se pueden perder. */
   const askUntil = async (goal: Promise<void>): Promise<"ok" | "perdida" | "sin-respuesta"> => {

@@ -1,4 +1,5 @@
 import { Protobuf, Types } from "@meshtastic/core";
+import type { PacketEvent } from "./packets";
 
 export type ConnStatus = "desconectado" | "conectando" | "configurando" | "listo";
 
@@ -17,9 +18,12 @@ export interface BoardState {
   lastError?: string;
   /** Nodos vistos (interno: para contar sin duplicar y resolver el propio). */
   nodes: Record<number, Protobuf.Mesh.NodeInfo>;
+  channels: Record<number, Protobuf.Channel.Channel>;
+  /** Potencia del último paquete de cada placa: no viene en NodeInfo. */
+  rssi: Record<number, number>;
 }
 
-export const initialState: BoardState = { status: "desconectado", nodeCount: 0, nodes: {} };
+export const initialState: BoardState = { status: "desconectado", nodeCount: 0, nodes: {}, channels: {}, rssi: {} };
 
 export type BoardEvent =
   | { kind: "status"; status: Types.DeviceStatusEnum }
@@ -28,6 +32,11 @@ export type BoardEvent =
   | { kind: "nodeInfo"; node: Protobuf.Mesh.NodeInfo }
   | { kind: "channel"; channel: Protobuf.Channel.Channel }
   | { kind: "metadata"; metadata: Protobuf.Mesh.DeviceMetadata }
+  | { kind: "user"; num: number; user: Protobuf.Mesh.User }
+  | { kind: "position"; num: number; position: Protobuf.Mesh.Position }
+  | { kind: "telemetry"; num: number; metrics: Protobuf.Telemetry.DeviceMetrics }
+  | { kind: "favorite"; num: number; favorite: boolean }
+  | PacketEvent
   | { kind: "error"; message: string };
 
 const S = Types.DeviceStatusEnum;
@@ -62,6 +71,13 @@ function withOwnNode(state: BoardState): BoardState {
   return next;
 }
 
+/** Cambia algunos datos de una placa, sumándola si no se conocía. */
+function patchNode(state: BoardState, num: number, patch: Partial<Protobuf.Mesh.NodeInfo>): BoardState {
+  const node = { ...state.nodes[num], num, ...patch } as Protobuf.Mesh.NodeInfo;
+  const nodes = { ...state.nodes, [num]: node };
+  return withOwnNode({ ...state, nodes, nodeCount: Object.keys(nodes).length });
+}
+
 export function reduce(state: BoardState, ev: BoardEvent): BoardState {
   switch (ev.kind) {
     case "status":
@@ -69,17 +85,44 @@ export function reduce(state: BoardState, ev: BoardEvent): BoardState {
     case "myNodeInfo":
       return withOwnNode({ ...state, myNodeNum: ev.info.myNodeNum });
     case "nodeInfo": {
-      const nodes = { ...state.nodes, [ev.node.num]: ev.node };
+      const lastHeard = Math.max(Math.min(ev.node.lastHeard ?? 0, Math.floor(Date.now() / 1000)), state.nodes[ev.node.num]?.lastHeard ?? 0);
+      const nodes = { ...state.nodes, [ev.node.num]: { ...ev.node, lastHeard } };
       return withOwnNode({ ...state, nodes, nodeCount: Object.keys(nodes).length });
     }
+    case "user":
+      return patchNode(state, ev.num, { user: ev.user });
+    case "position":
+      // Sin coordenadas solo trae la hora: no borra la que ya se conocía.
+      if (!ev.position.latitudeI && !ev.position.longitudeI) return state;
+      return patchNode(state, ev.num, { position: ev.position });
+    case "telemetry":
+      return patchNode(state, ev.num, { deviceMetrics: ev.metrics });
+    case "favorite":
+      return patchNode(state, ev.num, { isFavorite: ev.favorite });
+    case "heard": {
+      const lastHeard = Math.floor(ev.at / 1000);
+      if (lastHeard < (state.nodes[ev.num]?.lastHeard ?? 0)) return state;
+      const next = patchNode(state, ev.num, {
+        lastHeard,
+        viaMqtt: ev.viaMqtt,
+        ...(ev.snr !== undefined && { snr: ev.snr }),
+        ...(ev.hops !== undefined && { hopsAway: ev.hops }),
+      });
+      return ev.rssi === undefined ? next : { ...next, rssi: { ...next.rssi, [ev.num]: ev.rssi } };
+    }
+    case "message":
+    case "ack":
+      return state; // los maneja messages.ts
     case "config": {
       const v = ev.config.payloadVariant;
       if (v.case === "device") return { ...state, deviceConfig: v.value };
       if (v.case === "lora") return { ...state, loraConfig: v.value };
       return state;
     }
-    case "channel":
-      return ev.channel.role === Protobuf.Channel.Channel_Role.PRIMARY ? { ...state, primaryChannel: ev.channel } : state;
+    case "channel": {
+      const channels = { ...state.channels, [ev.channel.index]: ev.channel };
+      return ev.channel.role === Protobuf.Channel.Channel_Role.PRIMARY ? { ...state, channels, primaryChannel: ev.channel } : { ...state, channels };
+    }
     case "metadata":
       return {
         ...state,

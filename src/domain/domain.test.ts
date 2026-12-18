@@ -1,6 +1,6 @@
 import { Protobuf } from "@meshtastic/core";
 import { ROLE_OPTIONS, ADVANCED_ROLES, roleLabel, isDangerousRole } from "./roles";
-import { CASARES_LIBRE, checkNetwork } from "./network";
+import { CASARES_LIBRE, checkNetwork, isPublicChannel } from "./network";
 import { isFirmwareSupported } from "./firmware";
 import { validateLongName, validateShortName } from "./names";
 import { describeBattery, describeChannelUse, regionLabel, modemPresetLabel } from "./describe";
@@ -114,4 +114,15 @@ describe("textos", () => {
     for (const r of Object.values(Region).filter((v) => typeof v === "number")) expect(regionLabel(r as number)).toMatch(/^.+ \([A-Z0-9_]+\)$/);
     expect(modemPresetLabel(Preset.LONG_FAST)).toContain("LONG_FAST");
   });
+});
+
+test("isPublicChannel: sin clave, clave corta o la de fábrica son públicas; el secundario vacío hereda", () => {
+  const ch = (role: number, psk: number[]) => ({ role, settings: { psk: new Uint8Array(psk) } }) as any;
+  const own = new Array(32).fill(7);
+  expect(isPublicChannel(ch(1, []))).toBe(true);
+  expect(isPublicChannel(ch(1, [1]))).toBe(true);
+  expect(isPublicChannel(ch(1, [0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59, 0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01]))).toBe(true);
+  expect(isPublicChannel(ch(1, own))).toBe(false);
+  expect(isPublicChannel(ch(2, []), ch(1, own))).toBe(false);
+  expect(isPublicChannel(ch(2, []), ch(1, [1]))).toBe(true);
 });

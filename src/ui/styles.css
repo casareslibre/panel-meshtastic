@@ -34,3 +34,32 @@ summary { cursor: pointer; padding: 8px 0; }
 .dialogo { background: var(--tarjeta); border-radius: 12px; padding: 20px; max-width: 480px; width: 100%; }
 .acciones { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
 .mensajes { position: sticky; top: 8px; z-index: 1; }
+
+.pestanas { display: flex; gap: 4px; border-bottom: 1px solid var(--borde); margin-top: 8px; }
+.pestanas button { border: 0; border-bottom: 3px solid transparent; border-radius: 8px 8px 0 0; background: none; padding: 10px 14px; }
+.pestanas button[aria-selected="true"] { border-bottom-color: var(--acento); font-weight: 600; }
+.globito { display: inline-block; flex: none; min-width: 1.5em; padding: 0 .4em; border-radius: 1em; background: var(--acento); color: var(--sobre-acento); font-size: .8rem; font-weight: 600; text-align: center; }
+[hidden] { display: none !important; }
+.chat { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 20px; }
+.conversaciones { display: flex; flex-direction: column; gap: 4px; }
+.conversaciones button { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; border-color: transparent; padding: 10px 12px; overflow-wrap: anywhere; }
+.conversaciones button[aria-current="true"] { background: var(--info-fondo); font-weight: 600; }
+.registro { height: min(50vh, 460px); overflow-y: auto; display: flex; flex-direction: column; gap: 10px; margin: 12px 0; padding: 4px; }
+.globo { max-width: 85%; align-self: flex-start; background: var(--fondo); border: 1px solid var(--borde); border-radius: 12px; padding: 8px 12px; }
+.globo.propio { align-self: flex-end; background: var(--info-fondo); }
+.globo p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.globo .datos { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: .8rem; color: var(--suave); }
+.globo .cita { font-size: .85rem; color: var(--suave); border-left: 3px solid var(--borde); padding-left: 8px; }
+.fallo { color: var(--error); }
+textarea { font: inherit; width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--borde); background: var(--fondo); color: var(--texto); resize: vertical; }
+.titulo-chat { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+button.discreto { border: 0; background: none; color: var(--suave); text-decoration: underline; padding: 4px; font-size: .85rem; }
+@media (max-width: 620px) {
+  .chat { grid-template-columns: minmax(0, 1fr); }
+  .conversaciones { flex-direction: row; overflow-x: auto; }
+  .conversaciones button { flex: none; max-width: 70vw; }
+}
+.placas { list-style: none; margin: 0; padding: 0; }
+.placas li { border-top: 1px solid var(--borde); padding: 16px 0; }
+.placas h3 { margin: 0 0 8px; font-size: 1.1rem; overflow-wrap: anywhere; }
+.estrella { border: 0; background: none; font-size: 1.6rem; line-height: 1; padding: 6px 10px; color: var(--acento); }

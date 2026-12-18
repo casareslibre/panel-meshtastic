@@ -1,7 +1,9 @@
+import { fromBinary } from "@bufbuild/protobuf";
 import { Protobuf, Types } from "@meshtastic/core";
 import type { MeshDevice } from "@meshtastic/core";
 import { connectBoard, quietDevice } from "./connection";
 import type { BoardEvent } from "./state";
+import { textPacket } from "../test/fixtures";
 
 /** MeshDevice falso con despachadores de eventos reales en miniatura. */
 function fakeDevice() {
@@ -9,6 +11,7 @@ function fakeDevice() {
   const events = {
     onDeviceStatus: mk(), onMyNodeInfo: mk(), onConfigPacket: mk(), onNodeInfoPacket: mk(),
     onChannelPacket: mk(), onDeviceMetadataPacket: mk(),
+    onMeshPacket: mk(), onUserPacket: mk(), onPositionPacket: mk(), onTelemetryPacket: mk(),
   };
   const dev = {
     events,
@@ -114,4 +117,32 @@ test("por defecto espera más de los ~20 s que la placa real tarda en volver a c
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("traduce mensajes, nombres, posiciones y telemetría; lo propio no cuenta como escuchado", async () => {
+  const dev = fakeDevice();
+  dev.configure.mockImplementation(async () => { answer(dev); return 1; });
+  const got: BoardEvent[] = [];
+  await connectBoard((e) => got.push(e), { createTransport: async () => transport, createDevice: () => dev as unknown as MeshDevice, timeoutMs: 1000 });
+  got.length = 0;
+  dev.events.onMeshPacket.dispatch(textPacket({ text: "hola" }));
+  dev.events.onMeshPacket.dispatch(textPacket({ from: 42, text: "yo" }));
+  dev.events.onUserPacket.dispatch({ from: 1002, data: { longName: "A" } });
+  dev.events.onPositionPacket.dispatch({ from: 1002, data: { latitudeI: 1 } });
+  dev.events.onTelemetryPacket.dispatch({ from: 1002, data: { variant: { case: "deviceMetrics", value: { batteryLevel: 9 } } } });
+  dev.events.onTelemetryPacket.dispatch({ from: 1002, data: { variant: { case: "environmentMetrics", value: {} } } });
+  expect(got.map((e) => e.kind)).toEqual(["heard", "message", "message", "user", "position", "telemetry"]);
+});
+
+test("al desconectar le avisa a la placa, para que guarde los mensajes que lleguen después", async () => {
+  const dev = fakeDevice();
+  dev.configure.mockImplementation(async () => { answer(dev); return 1; });
+  const order: string[] = [];
+  const written: Uint8Array[] = [];
+  const t = { ...transport, toDevice: new WritableStream<Uint8Array>({ write(b) { written.push(b); order.push("aviso"); } }), disconnect: async () => { order.push("cierre"); } };
+  const r = await connectBoard(() => {}, { createTransport: async () => t, createDevice: () => dev as unknown as MeshDevice, timeoutMs: 1000 });
+  if (!r.ok) throw new Error("debía conectar");
+  await r.session.disconnect();
+  expect(order).toEqual(["aviso", "cierre"]);
+  expect((fromBinary((Protobuf.Mesh as any).ToRadioSchema, written[0]) as any).payloadVariant).toEqual({ case: "disconnect", value: true });
 });

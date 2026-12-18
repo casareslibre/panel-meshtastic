@@ -27,6 +27,15 @@ function isDefaultChannel(channel: Protobuf.Channel.Channel): boolean {
   return (name === "" || name === "LongFast") && defaultKey;
 }
 
+/** true si lo que se manda por ese canal lo puede leer cualquiera: sin clave, o con una de las que trae Meshtastic. */
+export function isPublicChannel(channel: Protobuf.Channel.Channel, primary?: Protobuf.Channel.Channel): boolean {
+  const own = [...(channel.settings?.psk ?? [])];
+  // Un canal secundario sin clave usa la del principal.
+  const inherits = own.length === 0 && channel.role === Protobuf.Channel.Channel_Role.SECONDARY && primary;
+  const psk = inherits ? [...(primary.settings?.psk ?? [])] : own;
+  return psk.length <= 1 || (psk.length === 16 && psk.every((b, i) => b === DEFAULT_PSK[i]));
+}
+
 /** Diferencias con la red. Nunca incluye la clave del canal. */
 export function checkNetwork(lora: Protobuf.Config.Config_LoRaConfig, channel: Protobuf.Channel.Channel, profile: NetworkProfile = CASARES_LIBRE): Mismatch[] {
   const out: Mismatch[] = [];

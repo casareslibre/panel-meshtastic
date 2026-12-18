@@ -1,8 +1,10 @@
 // Placa falsa para probar la UI sin hardware.
+import { fromBinary } from "@bufbuild/protobuf";
 import { Protobuf, Types } from "@meshtastic/core";
 import type { ConnectDeps, ConnectResult } from "../device/connection";
 import type { BoardEvent } from "../device/state";
-import { MY_NUM, config, deviceConfig, loraConfig, nodeInfo, primaryChannel } from "./fixtures";
+import { BROADCAST, readPacket } from "../device/packets";
+import { MY_NUM, config, deviceConfig, loraConfig, nodeInfo, primaryChannel, textPacket } from "./fixtures";
 
 const S = Types.DeviceStatusEnum;
 
@@ -23,7 +25,25 @@ export function loadEvents(o: { role?: number; region?: number; firmware?: strin
 
 export function fakeBoard(events: BoardEvent[] = loadEvents()) {
   let emit: (ev: BoardEvent) => void = () => {};
+  /** Un emisor por conexión, para simular eventos tardíos de una conexión vieja. */
+  const connections: ((ev: BoardEvent) => void)[] = [];
+  const subs = new Set<(p: Protobuf.Mesh.MeshPacket) => void>();
+  let nextId = 500;
   const device = {
+    events: { onMeshPacket: { subscribe: (f: (p: Protobuf.Mesh.MeshPacket) => void) => { subs.add(f); return () => subs.delete(f); } } },
+    /** Como la librería: primero devuelve el mensaje propio y después espera la confirmación. */
+    sendText: vi.fn((text: string, to: number | "broadcast", _ack?: boolean, channel = 0): Promise<number> => {
+      const p = textPacket({ id: ++nextId, from: MY_NUM, to: to === "broadcast" ? BROADCAST : to, channel, text, rxTime: Math.floor(Date.now() / 1000) });
+      subs.forEach((f) => f(p));
+      readPacket(p).filter((e) => e.kind === "message").forEach((e) => emit(e));
+      return new Promise(() => {});
+    }),
+    myNodeInfo: { myNodeNum: MY_NUM },
+    generateRandId: () => ++nextId,
+    handleMeshPacket: (p: Protobuf.Mesh.MeshPacket) => { subs.forEach((f) => f(p)); readPacket(p).filter((e) => e.kind === "message").forEach((e) => emit(e)); },
+    /** Los directos se arman a mano y salen por acá. */
+    sendRaw: vi.fn((_bytes: Uint8Array, _id?: number): Promise<number> => new Promise(() => {})),
+    sendPacket: vi.fn(async (..._a: unknown[]) => 1),
     configure: vi.fn(async () => 1),
     setConfig: vi.fn(async (_c: unknown) => 1),
     setOwner: vi.fn(async (_u: unknown) => 1),
@@ -34,10 +54,12 @@ export function fakeBoard(events: BoardEvent[] = loadEvents()) {
   const reload = vi.fn(async () => true);
   const connect = vi.fn(async (onEvent: (ev: BoardEvent) => void, _deps?: ConnectDeps): Promise<ConnectResult> => {
     emit = onEvent;
+    connections.push(onEvent);
     events.forEach(onEvent);
     return { ok: true, session: { device: device as any, disconnect, reload } };
   });
-  return { connect, device, disconnect, reload, emit: (ev: BoardEvent) => emit(ev), unplug: () => emit({ kind: "status", status: S.DeviceDisconnected }) };
+  const sentPacket = (i = 0): any => (fromBinary((Protobuf.Mesh as any).ToRadioSchema, device.sendRaw.mock.calls[i][0]) as any).payloadVariant.value;
+  return { connect, device, disconnect, reload, connections, sentPacket, emit: (ev: BoardEvent) => emit(ev), unplug: () => emit({ kind: "status", status: S.DeviceDisconnected }) };
 }
 
 /** Simula la presencia de Web Serial en el navegador. */

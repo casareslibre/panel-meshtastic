@@ -83,3 +83,53 @@ test("reduce no muta el estado de entrada", () => {
   reduce(initialState, { kind: "nodeInfo", node: nodeInfo({ num: 1 }) });
   expect(initialState).toEqual(before);
 });
+
+describe("reduce: placas en vivo", () => {
+  const base = [1001, 1002].reduce((s, num) => reduce(s, { kind: "nodeInfo", node: { ...nodeInfo({ num, longName: `Placa ${num}` }), lastHeard: 500 } as any }), initialState);
+
+  test("user, posición y telemetría actualizan la placa sin borrar lo demás", () => {
+    let s = reduce(base, { kind: "position", num: 1002, position: { latitudeI: 1, longitudeI: 2 } as any });
+    s = reduce(s, { kind: "telemetry", num: 1002, metrics: { batteryLevel: 50 } as any });
+    s = reduce(s, { kind: "user", num: 1002, user: { longName: "Nueva", shortName: "NV" } as any });
+    expect(s.nodes[1002]).toMatchObject({ lastHeard: 500, position: { latitudeI: 1 }, deviceMetrics: { batteryLevel: 50 }, user: { longName: "Nueva" } });
+    expect(base.nodes[1002].position).toBeUndefined();
+  });
+  test("la telemetría propia actualiza la batería", () => {
+    const s = reduce({ ...base, myNodeNum: 1001 }, { kind: "telemetry", num: 1001, metrics: { batteryLevel: 50, voltage: 3.9 } as any });
+    expect(s.battery).toEqual({ level: 50, voltage: 3.9 });
+  });
+  test("una placa nunca vista aparece al escucharla", () => {
+    const s = reduce(base, { kind: "heard", num: 1003, at: 9000, viaMqtt: false });
+    expect(s.nodeCount).toBe(3);
+    expect(s.nodes[1003]).toMatchObject({ num: 1003, lastHeard: 9 });
+  });
+  test("heard actualiza última vez, señal y saltos", () => {
+    const s = reduce(base, { kind: "heard", num: 1002, at: 900_000, snr: -3, rssi: -90, hops: 1, viaMqtt: false });
+    expect(s.nodes[1002]).toMatchObject({ lastHeard: 900, snr: -3, hopsAway: 1, user: { longName: "Placa 1002" } });
+    expect(s.rssi[1002]).toBe(-90);
+  });
+  test("un dato viejo no pisa uno más nuevo", () => {
+    const s = reduce(base, { kind: "heard", num: 1002, at: 900_000, snr: -3, viaMqtt: false });
+    expect(reduce(s, { kind: "heard", num: 1002, at: 600_000, snr: -20, viaMqtt: false }).nodes[1002]).toMatchObject({ lastHeard: 900, snr: -3 });
+    expect(reduce(s, { kind: "nodeInfo", node: { ...nodeInfo({ num: 1002 }), lastHeard: 500 } as any }).nodes[1002].lastHeard).toBe(900);
+  });
+  test("favorite cambia solo esa placa", () => {
+    const s = reduce(base, { kind: "favorite", num: 1002, favorite: true });
+    expect(s.nodes[1002].isFavorite).toBe(true);
+    expect(s.nodes[1001]).toBe(base.nodes[1001]);
+  });
+  test("guarda los canales por número", () => {
+    const s = reduce(initialState, { kind: "channel", channel: { index: 2, role: 2 } as any });
+    expect(s.channels[2].index).toBe(2);
+    expect(s.primaryChannel).toBeUndefined();
+  });
+});
+
+test("una posición sin coordenadas no borra la conocida", () => {
+  const good = reduce(initialState, { kind: "position", num: 1002, position: { latitudeI: 5, longitudeI: 6 } as any });
+  expect(reduce(good, { kind: "position", num: 1002, position: { time: 1 } as any }).nodes[1002].position).toMatchObject({ latitudeI: 5 });
+});
+test("una placa con la hora adelantada no queda congelada", () => {
+  const s = reduce(initialState, { kind: "nodeInfo", node: { ...nodeInfo({ num: 1002 }), lastHeard: Math.floor(Date.now() / 1000) + 99_999 } as any });
+  expect(reduce(s, { kind: "heard", num: 1002, at: Date.now() + 1000, snr: -3, viaMqtt: false }).nodes[1002].snr).toBe(-3);
+});

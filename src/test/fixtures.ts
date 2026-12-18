@@ -26,3 +26,12 @@ export function config(kase: string, value: unknown): Protobuf.Config.Config {
 export function primaryChannel(psk: number[] = [1], name = ""): Protobuf.Channel.Channel {
   return { index: 0, role: 1, settings: { name, psk: new Uint8Array(psk) } } as unknown as Protobuf.Channel.Channel;
 }
+
+/** Paquete de radio con un mensaje de texto, como los que entrega la librería. */
+export function textPacket(p: { id?: number; from?: number; to?: number; channel?: number; text?: string; rxTime?: number; emoji?: number; replyId?: number; hopStart?: number; hopLimit?: number; rxSnr?: number; rxRssi?: number; pkiEncrypted?: boolean } = {}): Protobuf.Mesh.MeshPacket {
+  const { text = "hola", emoji = 0, replyId = 0, ...rest } = p;
+  return {
+    id: 1, from: 1002, to: 0xffffffff, channel: 0, rxTime: 100, rxSnr: 0, rxRssi: 0, hopStart: 0, hopLimit: 0, viaMqtt: false, pkiEncrypted: false, ...rest,
+    payloadVariant: { case: "decoded", value: { portnum: 1, payload: new TextEncoder().encode(text), emoji, replyId, requestId: 0 } },
+  } as unknown as Protobuf.Mesh.MeshPacket;
+}

@@ -11,9 +11,11 @@ Página web para configurar una placa [Meshtastic](https://meshtastic.org) por U
 
 Todo pasa en tu computadora: ni la configuración ni los mensajes van a ningún servidor.
 
-## Qué hace hoy (etapa 1)
+## Qué hace hoy
 
-Resumen de la placa, asistente para elegir para qué se usa (rol), nombre, región y reinicio.
+- **Mi placa:** resumen, asistente para elegir para qué se usa (rol), nombre, región y reinicio.
+- **Mensajes:** canal general y mensajes directos cifrados, con aviso de si llegaron. El historial queda guardado solo en ese navegador: si la computadora es compartida, borrá las conversaciones al terminar.
+- **Placas:** las de la red, con señal, saltos, distancia y última vez escuchada, y favoritas.
 
 ## Desarrollo
 
