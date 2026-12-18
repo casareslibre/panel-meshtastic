@@ -3,12 +3,20 @@ import type { PacketEvent } from "./packets";
 
 export type ConnStatus = "desconectado" | "conectando" | "configurando" | "listo";
 
+export type ConfigSection = "device" | "position" | "power" | "network" | "display" | "lora" | "bluetooth" | "security";
+export type ModuleSection = "mqtt" | "serial" | "externalNotification" | "storeForward" | "rangeTest" | "telemetry" | "cannedMessage" | "audio" | "remoteHardware" | "neighborInfo" | "ambientLighting" | "detectionSensor" | "paxcounter";
+export type SectionId = ConfigSection | ModuleSection;
+
 export interface BoardState {
   status: ConnStatus;
   myNodeNum?: number;
   owner?: { longName: string; shortName: string };
   deviceConfig?: Protobuf.Config.Config_DeviceConfig;
   loraConfig?: Protobuf.Config.Config_LoRaConfig;
+  /** Todos los ajustes, tal como los mandó la placa. */
+  settings: Partial<Record<SectionId, any>>;
+  /** Funciones que este firmware no trae, como bits de ExcludedModules. */
+  excludedModules: number;
   metadata?: { firmwareVersion: string; hwModel: string };
   /** level 101 = enchufada */
   battery?: { level: number; voltage: number };
@@ -25,12 +33,13 @@ export interface BoardState {
   rssi: Record<number, number>;
 }
 
-export const initialState: BoardState = { status: "desconectado", nodeCount: 0, nodes: {}, channels: {}, rssi: {} };
+export const initialState: BoardState = { status: "desconectado", nodeCount: 0, nodes: {}, channels: {}, rssi: {}, settings: {}, excludedModules: 0 };
 
 export type BoardEvent =
   | { kind: "status"; status: Types.DeviceStatusEnum }
   | { kind: "myNodeInfo"; info: Protobuf.Mesh.MyNodeInfo }
   | { kind: "config"; config: Protobuf.Config.Config }
+  | { kind: "moduleConfig"; config: Protobuf.ModuleConfig.ModuleConfig }
   | { kind: "nodeInfo"; node: Protobuf.Mesh.NodeInfo }
   | { kind: "channel"; channel: Protobuf.Channel.Channel }
   | { kind: "metadata"; metadata: Protobuf.Mesh.DeviceMetadata }
@@ -117,9 +126,15 @@ export function reduce(state: BoardState, ev: BoardEvent): BoardState {
       return state; // los maneja messages.ts
     case "config": {
       const v = ev.config.payloadVariant;
-      if (v.case === "device") return { ...state, deviceConfig: v.value };
-      if (v.case === "lora") return { ...state, loraConfig: v.value };
-      return state;
+      if (!v.case) return state;
+      const next = { ...state, settings: { ...state.settings, [v.case]: v.value } };
+      if (v.case === "device") next.deviceConfig = v.value;
+      if (v.case === "lora") next.loraConfig = v.value;
+      return next;
+    }
+    case "moduleConfig": {
+      const v = ev.config.payloadVariant;
+      return v.case ? { ...state, settings: { ...state.settings, [v.case]: v.value } } : state;
     }
     case "channel": {
       const channels = { ...state.channels, [ev.channel.index]: ev.channel };
@@ -128,6 +143,7 @@ export function reduce(state: BoardState, ev: BoardEvent): BoardState {
     case "metadata":
       return {
         ...state,
+        excludedModules: ev.metadata.excludedModules ?? 0,
         metadata: {
           firmwareVersion: ev.metadata.firmwareVersion,
           hwModel: Protobuf.Mesh.HardwareModel[ev.metadata.hwModel] ?? String(ev.metadata.hwModel),

@@ -10,7 +10,7 @@ function fakeDevice() {
   const mk = () => { const subs: ((v: any) => void)[] = []; return { subscribe: (f: (v: any) => void) => subs.push(f), dispatch: (v: any) => subs.forEach((f) => f(v)) }; };
   const events = {
     onDeviceStatus: mk(), onMyNodeInfo: mk(), onConfigPacket: mk(), onNodeInfoPacket: mk(),
-    onChannelPacket: mk(), onDeviceMetadataPacket: mk(),
+    onChannelPacket: mk(), onDeviceMetadataPacket: mk(), onModuleConfigPacket: mk(),
     onMeshPacket: mk(), onUserPacket: mk(), onPositionPacket: mk(), onTelemetryPacket: mk(),
   };
   const dev = {
@@ -145,4 +145,38 @@ test("al desconectar le avisa a la placa, para que guarde los mensajes que llegu
   await r.session.disconnect();
   expect(order).toEqual(["aviso", "cierre"]);
   expect((fromBinary((Protobuf.Mesh as any).ToRadioSchema, written[0]) as any).payloadVariant).toEqual({ case: "disconnect", value: true });
+});
+
+describe("ajustes de otra placa", () => {
+  async function board() {
+    const dev = fakeDevice();
+    const got: BoardEvent[] = [];
+    dev.configure = vi.fn(async () => { answer(dev); return 1; });
+    const r = await connectBoard((e) => got.push(e), { createTransport: async () => transport, createDevice: () => dev as unknown as MeshDevice });
+    if (!r.ok) throw new Error(r.message);
+    got.length = 0;
+    /** Como la librería: avisa el paquete y enseguida, en el mismo paso, lo que traía. */
+    const from = (num: number) => {
+      dev.events.onMeshPacket.dispatch({ ...textPacket({ from: num }), payloadVariant: { case: "encrypted", value: new Uint8Array() } });
+      dev.events.onConfigPacket.dispatch({ payloadVariant: { case: "lora", value: { region: 3 } } });
+      dev.events.onModuleConfigPacket.dispatch({ payloadVariant: { case: "mqtt", value: { enabled: true } } });
+      dev.events.onChannelPacket.dispatch({ index: 0 });
+      dev.events.onDeviceMetadataPacket.dispatch({ data: { firmwareVersion: "1" } });
+      return got.filter((e) => e.kind !== "heard").map((e) => e.kind);
+    };
+    return { dev, got, from };
+  }
+  test("no pisan los propios", async () => {
+    expect((await board()).from(1002)).toEqual([]);
+  });
+  test("los de la propia placa sí entran", async () => {
+    expect((await board()).from(42)).toEqual(["config", "moduleConfig", "channel", "metadata"]);
+  });
+  test("lo que llega suelto después también", async () => {
+    const b = await board();
+    b.from(1002);
+    await Promise.resolve();
+    b.dev.events.onConfigPacket.dispatch({ payloadVariant: { case: "lora", value: { region: 1 } } });
+    expect(b.got.filter((e) => e.kind === "config")).toHaveLength(1);
+  });
 });

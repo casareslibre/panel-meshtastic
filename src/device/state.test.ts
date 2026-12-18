@@ -58,8 +58,8 @@ describe("reduce: configuración, canal y metadatos", () => {
     expect(s.loraConfig?.hopLimit).toBe(3);
   });
 
-  test("otros tipos de config no cambian nada", () => {
-    expect(reduce(initialState, { kind: "config", config: config("display", {}) })).toEqual(initialState);
+  test("otros tipos de config solo quedan en settings", () => {
+    expect(reduce(initialState, { kind: "config", config: config("display", {}) })).toEqual({ ...initialState, settings: { display: {} } });
   });
 
   test("solo el canal primario se guarda", () => {
@@ -132,4 +132,13 @@ test("una posición sin coordenadas no borra la conocida", () => {
 test("una placa con la hora adelantada no queda congelada", () => {
   const s = reduce(initialState, { kind: "nodeInfo", node: { ...nodeInfo({ num: 1002 }), lastHeard: Math.floor(Date.now() / 1000) + 99_999 } as any });
   expect(reduce(s, { kind: "heard", num: 1002, at: Date.now() + 1000, snr: -3, viaMqtt: false }).nodes[1002].snr).toBe(-3);
+});
+
+test("guarda los ajustes de cada sección y módulo", () => {
+  let s = reduce(initialState, { kind: "config", config: { payloadVariant: { case: "display", value: { screenOnSecs: 60 } } } as any });
+  s = reduce(s, { kind: "moduleConfig", config: { payloadVariant: { case: "mqtt", value: { enabled: true } } } as any });
+  s = reduce(s, { kind: "metadata", metadata: { firmwareVersion: "2.7.26", hwModel: 67, excludedModules: 128 } as any });
+  expect(s.settings.display.screenOnSecs).toBe(60);
+  expect(s.settings.mqtt.enabled).toBe(true);
+  expect(s.excludedModules).toBe(128);
 });

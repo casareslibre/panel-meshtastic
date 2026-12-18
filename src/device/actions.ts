@@ -1,7 +1,9 @@
-import { create, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Protobuf, type MeshDevice } from "@meshtastic/core";
 import type { SharedNetwork } from "../domain/channelLink";
 import { cleanSettings } from "../domain/channels";
+import type { RouteDiscovery } from "../domain/route";
+import type { Section } from "../domain/settings";
 
 // Los esquemas existen en runtime pero los tipos de @meshtastic/protobufs vienen incompletos.
 const Schemas = {
@@ -12,6 +14,7 @@ const Schemas = {
   Packet: (Protobuf.Mesh as any).MeshPacketSchema,
   Data: (Protobuf.Mesh as any).DataSchema,
   ToRadio: (Protobuf.Mesh as any).ToRadioSchema,
+  Route: (Protobuf.Mesh as any).RouteDiscoverySchema,
   Admin: (Protobuf.Admin as any).AdminMessageSchema,
 };
 
@@ -107,7 +110,7 @@ async function sendEncrypted(device: MeshDevice, text: string, to: number, chann
 }
 
 /** Orden a la propia placa que la librería no trae como método. */
-async function admin(device: MeshDevice, kase: string, value: number): Promise<void> {
+async function admin(device: MeshDevice, kase: string, value: unknown): Promise<void> {
   const bytes = toBinary(Schemas.Admin, create(Schemas.Admin, { payloadVariant: { case: kase, value } }));
   await device.sendPacket(bytes, Protobuf.Portnums.PortNum.ADMIN_APP, "self");
 }
@@ -240,5 +243,109 @@ export function clearPosition(device: MeshDevice, channels: Protobuf.Channel.Cha
   return position(async () => {
     await saveSharing(device, channels, 0);
     await device.removeFixedPosition();
+  });
+}
+
+const schemaOf = (s: Section) => (s.kind === "config" ? Schemas.Config : (Protobuf.ModuleConfig as any).ModuleConfigSchema);
+
+/** La sección completa con los cambios puestos. Conserva también los campos que la librería todavía no conoce. */
+export function sectionMessage(section: Section, current: any, changes: Record<string, unknown>): any {
+  const field = schemaOf(section).fields.find((f: any) => f.localName === section.id);
+  const value: any = create(field.message, { ...current, ...changes });
+  for (const { name, unknownNo: no } of section.fields) {
+    if (!no || !(name in changes)) continue;
+    value.$unknown = [...(value.$unknown ?? []).filter((u: any) => u.no !== no), { no, wireType: 0, data: new Uint8Array([changes[name] ? 1 : 0]) }];
+  }
+  return create(schemaOf(section), { payloadVariant: { case: section.id, value } } as any);
+}
+
+const isTimeout = (e: any) => e?.error === Protobuf.Mesh.Routing_Error.TIMEOUT;
+
+async function confirmed(order: Promise<void>): Promise<SaveResult> {
+  try {
+    await order;
+    return "confirmado";
+  } catch (e) {
+    if (isTimeout(e)) return "sin-confirmar";
+    throw e;
+  }
+}
+
+/**
+ * Guarda una sección en un solo mensaje, sin abrir una edición: así no puede quedar a medias. Según el ajuste,
+ * la placa se reinicia. No usa setConfig de la librería porque abre una edición sola.
+ */
+export function saveSection(device: MeshDevice, section: Section, current: any, changes: Record<string, unknown>): Promise<SaveResult> {
+  return confirmed(admin(device, section.kind === "config" ? "setConfig" : "setModuleConfig", sectionMessage(section, current, changes)));
+}
+
+/** Lo que entra en la placa, contando los separadores. */
+export const QUICK_BYTES = 200;
+const QUICK_WAIT_MS = 45_000;
+
+export function readQuickMessages(device: MeshDevice, waitMs = QUICK_WAIT_MS): Promise<string[]> {
+  const me = (device as unknown as { myNodeInfo: { myNodeNum: number } }).myNodeInfo.myNodeNum;
+  return new Promise((resolve, reject) => {
+    const end = (f: () => void) => { clearTimeout(timer); stop(); f(); };
+    const timer = setTimeout(() => end(() => reject(new SaveError("La placa no contestó."))), waitMs);
+    const stop = device.events.onCannedMessageModulePacket.subscribe((m) => {
+      if (m.from === me) end(() => resolve(m.data.split("|").filter(Boolean)));
+    });
+    admin(device, "getCannedMessageModuleMessagesRequest", true).catch((e) => { if (!isTimeout(e)) end(() => reject(e)); });
+  });
+}
+
+export function saveQuickMessages(device: MeshDevice, list: string[]): Promise<SaveResult> {
+  return confirmed(admin(device, "setCannedMessageModuleMessages", list.join("|")));
+}
+
+export type Upkeep = "apagar" | "olvidar-placas" | "restaurar-ajustes" | "borrar-todo";
+const UPKEEP: Record<Upkeep, [kase: string, value: number]> = {
+  apagar: ["shutdownSeconds", 2],
+  "olvidar-placas": ["nodedbReset", 1], // 1: conserva las favoritas
+  "restaurar-ajustes": ["factoryResetConfig", 1],
+  "borrar-todo": ["factoryResetDevice", 1],
+};
+
+export async function upkeep(device: MeshDevice, what: Upkeep): Promise<SaveResult> {
+  // La copia de seguridad que otra app pudo dejar en la placa tiene las claves y las contraseñas, y no se borra sola.
+  if (what === "borrar-todo") await admin(device, "removeBackupPreferences", 0);
+  return confirmed(admin(device, ...UPKEEP[what]));
+}
+
+/** Con las claves vacías, la placa genera un par al arrancar. No se reinicia sola, y hasta entonces queda sin claves. */
+export async function newKeys(device: MeshDevice, security: Section, current: any): Promise<SaveResult> {
+  const result = await saveSection(device, security, current, { privateKey: new Uint8Array(), publicKey: new Uint8Array() });
+  try {
+    await device.reboot(2);
+  } catch {
+    throw new SaveError("La placa va a generar las claves cuando arranque, pero no se pudo reiniciar sola: desenchufala y volvé a enchufarla. Hasta entonces no puede cifrar mensajes directos.");
+  }
+  return result;
+}
+
+const ROUTE_WAIT_MS = 60_000;
+
+/** Pregunta por dónde pasan los mensajes hasta una placa. Devuelve nada si no contestó. La placa acepta un pedido cada 30 segundos. */
+export function requestRoute(device: MeshDevice, dest: number, channel: number, waitMs = ROUTE_WAIT_MS): Promise<RouteDiscovery | undefined> {
+  const { myNodeInfo, generateRandId } = device as unknown as { myNodeInfo: { myNodeNum: number }; generateRandId(): number };
+  const id = generateRandId.call(device);
+  const portnum = Protobuf.Portnums.PortNum.TRACEROUTE_APP;
+  const value = create(Schemas.Data, { portnum, wantResponse: true, payload: toBinary(Schemas.Route, create(Schemas.Route, {})) } as any);
+  const packet = create(Schemas.Packet, { id, from: myNodeInfo.myNodeNum, to: dest, channel, wantAck: true, payloadVariant: { case: "decoded", value } } as any);
+  return new Promise((resolve, reject) => {
+    const end = (f: () => void) => { clearTimeout(timer); stop(); f(); };
+    const timer = setTimeout(() => end(() => resolve(undefined)), waitMs);
+    const stop = device.events.onMeshPacket.subscribe((p) => {
+      const data = p.payloadVariant.case === "decoded" ? p.payloadVariant.value : undefined;
+      if (p.from !== dest || data?.portnum !== portnum || data.requestId !== id) return;
+      let route: RouteDiscovery;
+      try { route = fromBinary(Schemas.Route, data.payload) as unknown as RouteDiscovery; } catch { return; }
+      end(() => resolve(route));
+    });
+    const E = Protobuf.Mesh.Routing_Error;
+    device.sendRaw(toBinary(Schemas.ToRadio, create(Schemas.ToRadio, { payloadVariant: { case: "packet", value: packet } } as any)), id)
+      // Sin confirmación, la respuesta todavía puede llegar.
+      .catch((e) => { if (![E.TIMEOUT, E.MAX_RETRANSMIT, E.NO_RESPONSE].includes(e?.error)) end(() => reject(e)); });
   });
 }

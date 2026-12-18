@@ -28,9 +28,12 @@ export function fakeBoard(events: BoardEvent[] = loadEvents()) {
   /** Un emisor por conexión, para simular eventos tardíos de una conexión vieja. */
   const connections: ((ev: BoardEvent) => void)[] = [];
   const subs = new Set<(p: Protobuf.Mesh.MeshPacket) => void>();
+  /** Ajustes que aceptó: los cuenta al releerla. */
+  const applied: BoardEvent[] = [];
+  const canned = new Set<(m: any) => void>();
   let nextId = 500;
   const device = {
-    events: { onMeshPacket: { subscribe: (f: (p: Protobuf.Mesh.MeshPacket) => void) => { subs.add(f); return () => subs.delete(f); } } },
+    events: { onCannedMessageModulePacket: { subscribe: (f: (m: any) => void) => { canned.add(f); return () => canned.delete(f); } }, onMeshPacket: { subscribe: (f: (p: Protobuf.Mesh.MeshPacket) => void) => { subs.add(f); return () => subs.delete(f); } } },
     /** Como la librería: primero devuelve el mensaje propio y después espera la confirmación. */
     sendText: vi.fn((text: string, to: number | "broadcast", _ack?: boolean, channel = 0): Promise<number> => {
       const p = textPacket({ id: ++nextId, from: MY_NUM, to: to === "broadcast" ? BROADCAST : to, channel, text, rxTime: Math.floor(Date.now() / 1000) });
@@ -43,7 +46,12 @@ export function fakeBoard(events: BoardEvent[] = loadEvents()) {
     handleMeshPacket: (p: Protobuf.Mesh.MeshPacket) => { subs.forEach((f) => f(p)); readPacket(p).filter((e) => e.kind === "message").forEach((e) => emit(e)); },
     /** Los directos se arman a mano y salen por acá. */
     sendRaw: vi.fn((_bytes: Uint8Array, _id?: number): Promise<number> => new Promise(() => {})),
-    sendPacket: vi.fn(async (..._a: unknown[]) => 1),
+    sendPacket: vi.fn(async (...a: unknown[]) => {
+      const v = a[1] === 6 ? (fromBinary((Protobuf.Admin as any).AdminMessageSchema, a[0] as Uint8Array) as any).payloadVariant : undefined;
+      if (v?.case === "setConfig") applied.push({ kind: "config", config: v.value });
+      if (v?.case === "setModuleConfig") applied.push({ kind: "moduleConfig", config: v.value });
+      return 1;
+    }),
     configure: vi.fn(async () => 1),
     setConfig: vi.fn(async (_c: unknown) => 1),
     /** La placa real lo cuenta al releer la configuración. */
@@ -55,7 +63,8 @@ export function fakeBoard(events: BoardEvent[] = loadEvents()) {
     reboot: vi.fn(async (_s: number) => 1),
   };
   const disconnect = vi.fn(async () => {});
-  const reload = vi.fn(async () => true);
+  /** Como la real: al terminar de releer avisa que está lista. */
+  const reload = vi.fn(async () => { applied.splice(0).forEach((e) => emit(e)); emit({ kind: "status", status: S.DeviceConfigured }); return true; });
   const connect = vi.fn(async (onEvent: (ev: BoardEvent) => void, _deps?: ConnectDeps): Promise<ConnectResult> => {
     emit = onEvent;
     connections.push(onEvent);
@@ -63,7 +72,12 @@ export function fakeBoard(events: BoardEvent[] = loadEvents()) {
     return { ok: true, session: { device: device as any, disconnect, reload } };
   });
   const sentPacket = (i = 0): any => (fromBinary((Protobuf.Mesh as any).ToRadioSchema, device.sendRaw.mock.calls[i][0]) as any).payloadVariant.value;
-  return { connect, device, disconnect, reload, connections, sentPacket, emit: (ev: BoardEvent) => emit(ev), unplug: () => emit({ kind: "status", status: S.DeviceDisconnected }) };
+  /** Órdenes de administración que salieron por sendPacket. */
+  const orders = (): { case: string; value: any }[] => device.sendPacket.mock.calls.filter((c) => c[1] === 6).map((c) => (fromBinary((Protobuf.Admin as any).AdminMessageSchema, c[0] as Uint8Array) as any).payloadVariant);
+  const answerQuick = (data: string, from = MY_NUM) => canned.forEach((f) => f({ from, data }));
+  /** Lo que va a contar en la próxima conexión. */
+  const next = (list: BoardEvent[]) => { events = list; };
+  return { next, orders, answerQuick, connect, device, disconnect, reload, connections, sentPacket, emit: (ev: BoardEvent) => emit(ev), unplug: () => emit({ kind: "status", status: S.DeviceDisconnected }) };
 }
 
 /** Simula la presencia de Web Serial en el navegador. */

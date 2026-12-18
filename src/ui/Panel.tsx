@@ -12,9 +12,10 @@ import { NamesForm } from "./NamesForm";
 import { Nodes } from "./Nodes";
 import { RegionForm } from "./RegionForm";
 import { RoleWizard } from "./RoleWizard";
+import { Settings } from "./Settings";
 import { Summary } from "./Summary";
 import { Tabs } from "./Tabs";
-import type { Board } from "./useBoard";
+import { MANAGED_TEXT, type Board } from "./useBoard";
 import type { TabId, View } from "./view";
 
 interface Props {
@@ -39,10 +40,12 @@ export function Panel({ board, view, setView, shared, onShared, profile, onProfi
     return () => { document.title = "Panel Meshtastic"; };
   }, [waiting]);
   const writeTo = (num: number) => { setView(() => ({ tab: "mensajes", conversation: `nodo:${num}` })); setFocusRequest((n) => n + 1); };
-  const disabled = board.saving || board.state.status !== "listo";
+  const managed = !!board.state.settings.security?.isManaged;
+  const disabled = managed || board.saving || board.state.status !== "listo";
   return (
     <>
-      <Tabs<TabId> current={tab} onSelect={(id) => setView(() => ({ tab: id }))} tabs={[{ id: "placa", label: "Mi placa" }, { id: "mensajes", label: "Mensajes", badge: waiting }, { id: "placas", label: "Placas" }, { id: "mapa", label: "Mapa" }, { id: "canales", label: "Canales" }]} />
+      <Tabs<TabId> current={tab} onSelect={(id) => setView(() => ({ tab: id }))} tabs={[{ id: "placa", label: "Mi placa" }, { id: "mensajes", label: "Mensajes", badge: waiting }, { id: "placas", label: "Placas" }, { id: "mapa", label: "Mapa" }, { id: "canales", label: "Canales" }, { id: "ajustes", label: "Ajustes" }]} />
+      {managed && <p class="aviso">{MANAGED_TEXT}</p>}
       <div class="mensajes">
         {board.saving ? <p class="mensaje info" role="status">Guardando en la placa… Cada cambio puede tardar unos 20 segundos. No desenchufes el cable.</p> : <MessageBox message={board.message} />}
       </div>
@@ -59,6 +62,9 @@ export function Panel({ board, view, setView, shared, onShared, profile, onProfi
       </div>
       <div id="hoja-canales" role="tabpanel" aria-labelledby="pestana-canales" hidden={tab !== "canales"}>
         <Channels board={board} active={tab === "canales"} disabled={disabled} shared={shared} onShared={onShared} profile={profile} onProfile={onProfile} />
+      </div>
+      <div id="hoja-ajustes" role="tabpanel" aria-labelledby="pestana-ajustes" hidden={tab !== "ajustes"}>
+        {tab === "ajustes" && <Settings board={board} disabled={disabled} view={view} setView={setView} />}
       </div>
       <div id="hoja-placa" role="tabpanel" aria-labelledby="pestana-placa" hidden={tab !== "placa"}>
       <Summary state={board.state} profile={profile} />

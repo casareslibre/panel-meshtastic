@@ -113,11 +113,19 @@ export async function connectBoard(onEvent: (ev: BoardEvent) => void, deps: Conn
     onEvent({ kind: "status", status });
   });
   let me: number | undefined;
+  /**
+   * De qué placa viene el paquete que se está leyendo. La librería no lo dice al entregar ajustes, y los que
+   * contesta otra placa pisarían los propios. Al conectar no vienen en un paquete: entran siempre.
+   */
+  let from: number | undefined;
+  ev.onMeshPacket.subscribe((p) => { from = p.from; queueMicrotask(() => { from = undefined; }); });
+  const own = () => !from || from === me;
   ev.onMyNodeInfo.subscribe((info) => { me = info.myNodeNum; myInfo.fire(); onEvent({ kind: "myNodeInfo", info }); });
-  ev.onConfigPacket.subscribe((config) => onEvent({ kind: "config", config }));
+  ev.onConfigPacket.subscribe((config) => { if (own()) onEvent({ kind: "config", config }); });
+  ev.onModuleConfigPacket.subscribe((config) => { if (own()) onEvent({ kind: "moduleConfig", config }); });
   ev.onNodeInfoPacket.subscribe((node) => onEvent({ kind: "nodeInfo", node }));
-  ev.onChannelPacket.subscribe((channel) => onEvent({ kind: "channel", channel }));
-  ev.onDeviceMetadataPacket.subscribe((m) => onEvent({ kind: "metadata", metadata: m.data }));
+  ev.onChannelPacket.subscribe((channel) => { if (own()) onEvent({ kind: "channel", channel }); });
+  ev.onDeviceMetadataPacket.subscribe((m) => { if (own()) onEvent({ kind: "metadata", metadata: m.data }); });
   ev.onMeshPacket.subscribe((p) => {
     for (const e of readPacket(p)) if (e.kind !== "heard" || (e.num !== 0 && e.num !== me)) onEvent(e);
   });

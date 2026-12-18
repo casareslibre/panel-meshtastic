@@ -15,9 +15,10 @@ Todo pasa en tu computadora: ni la configuración, ni las claves, ni los mensaje
 
 - **Mi placa:** resumen, asistente para elegir para qué se usa (rol), nombre, región y reinicio.
 - **Mensajes:** canal general y mensajes directos cifrados, con aviso de si llegaron. El historial queda guardado solo en ese navegador: si la computadora es compartida, borrá las conversaciones al terminar.
-- **Placas:** las de la red, con señal, saltos, distancia y última vez escuchada, y favoritas.
+- **Placas:** las de la red, con señal, saltos, distancia y última vez escuchada, y favoritas. También por dónde pasa un mensaje hasta llegar a cada una.
 - **Mapa:** las placas que comparten su ubicación, y marcar la tuya eligiendo si se ve exacta, aproximada o no se comparte.
 - **Canales:** crear canales privados, compartirlos con un link o un QR que también lee la app de Meshtastic, y sumarse a una red. Quien tiene el link o el QR puede leer el canal: pasalos en privado. Pasar una placa a otra red todavía se probó poco con placas reales.
+- **Ajustes:** pantalla, Bluetooth, energía, posición, radio, WiFi, seguridad y funciones extra, con explicación y aviso antes de un cambio peligroso. Incluye mensajes rápidos y mantenimiento: apagar, olvidar placas, restaurar o borrar todo. Generar claves nuevas, restaurar, borrar todo y cerrar el USB todavía no se probaron con placas reales.
 
 ## Desarrollo
 

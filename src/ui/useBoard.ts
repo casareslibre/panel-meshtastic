@@ -11,7 +11,18 @@ import { openSerialTransport } from "../device/serialTransport";
 
 export interface Message { kind: "error" | "info"; text: string }
 
-export interface SaveOptions { /** false: un cambio que no reinicia la placa. */ reboots?: boolean }
+export interface SaveOptions {
+  /** false: un cambio que no reinicia la placa. */
+  reboots?: boolean;
+  /** false: se guarda en un solo mensaje, sin abrir una edición. Por defecto, igual que `reboots`. */
+  edit?: boolean;
+  /** Compara lo que quedó en la placa con lo pedido. Devuelve qué decir si es distinto. */
+  verify?(state: BoardState): string | undefined;
+  /** El resultado recién se puede comprobar cuando la placa vuelve a arrancar. */
+  verifyAfterReboot?: boolean;
+  /** El cambio termina la conexión: se despide con este texto en vez de releer la placa. */
+  farewell?: { text: string; /** Va a volver a aparecer sola. */ comesBack: boolean };
+}
 
 export interface Board {
   state: BoardState;
@@ -26,6 +37,7 @@ export interface Board {
   disconnect(): Promise<void>;
   /** Ejecuta un cambio en la placa y después relee la configuración. Devuelve si salió bien. */
   save(action: (device: MeshDevice) => Promise<SaveResult>, okText: string, options?: SaveOptions): Promise<boolean>;
+  ask<T>(question: (device: MeshDevice) => Promise<T>): Promise<T>;
   /** Historial de la placa conectada, guardado en este navegador. */
   messages: StoredMessage[];
   sendText(conversation: ConversationId, text: string): void;
@@ -38,6 +50,9 @@ export interface Board {
 const REBOOT_WINDOW_MS = 20_000;
 
 export const REBOOT_TEXT = "La placa se está reiniciando para aplicar el cambio. Esperá un momento: el panel se reconecta solo. Cuando vuelva, revisá que el cambio haya quedado.";
+
+const CHECKING_TEXT = "La placa recibió el cambio. Comprobando cómo quedó…";
+export const MANAGED_TEXT = "Esta placa solo obedece a sus administradores, a distancia. Desde acá podés ver cómo está y usar los mensajes, pero no cambiarle nada.";
 
 const UNCONFIRMED_TEXT = "La placa no confirmó el cambio. Reiniciala, volvé a conectarla y fijate si quedó guardado.";
 const REJECTED_TEXT = "La placa no aceptó el cambio. Probá de nuevo.";
@@ -61,8 +76,11 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
   const generation = useRef(0);
   /** Hasta cuándo (ms) una desconexión se interpreta como el reinicio por un cambio guardado. */
   const rebootUntil = useRef(0);
+  const lostText = useRef(REBOOT_TEXT);
   /** Hay un cambio en curso que no debería reiniciar la placa. */
   const quietSave = useRef(false);
+  /** Cambio guardado que falta comparar con lo que la placa cuente al releerla, aunque en el medio se reinicie. */
+  const pending = useRef<{ me: number; gen: number; verify: NonNullable<SaveOptions["verify"]>; okText: string; afterReboot?: boolean; checked?: boolean } | undefined>(undefined);
   const cancelAutoReconnect = useRef<() => void>(() => {});
 
   const [messages, setMessages] = useState<StoredMessage[]>([]);
@@ -100,6 +118,18 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
     setMessages([]);
   }, [onChat, openChat]);
 
+  const checkPending = (afterReboot: boolean) => {
+    const p = pending.current;
+    const same = p?.gen === generation.current;
+    if (same && p?.afterReboot) return;
+    // Se comprueba al releerla y, si se reinicia por el cambio, otra vez: hay valores que corrige recién al arrancar.
+    if (!same) pending.current = undefined;
+    if (!p || p.me !== latest.current.myNodeNum || (!same && p.checked && !afterReboot)) return;
+    p.checked = true;
+    const problem = p.verify(latest.current);
+    setMessage(problem ? { kind: "error", text: problem } : { kind: "info", text: p.okText });
+  };
+
   const start = useCallback(async (deps?: ConnectDeps, afterReboot = false) => {
     cancelAutoReconnect.current();
     const gen = ++generation.current;
@@ -122,7 +152,7 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
       closeChat();
       setState(initialState);
       if (Date.now() < rebootUntil.current) {
-        setMessage({ kind: "info", text: REBOOT_TEXT });
+        setMessage({ kind: "info", text: lostText.current });
         waitForPort();
       } else {
         setMessage({ kind: "error", text: quietSave.current ? CUT_TEXT : "Se desconectó la placa. Revisá el cable y volvé a conectar." });
@@ -135,7 +165,7 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
       if (ev.kind === "message" || ev.kind === "ack") onChat(ev);
       if (ev.kind === "status") {
         const status = reduce(initialState, ev).status;
-        if (status === "listo") { ready = true; if (latest.current.myNodeNum !== undefined) openChat(latest.current.myNodeNum); setLoaded(true); setWasConnected(true); }
+        if (status === "listo") { ready = true; if (latest.current.myNodeNum !== undefined) openChat(latest.current.myNodeNum); setLoaded(true); setWasConnected(true); checkPending(afterReboot); }
         if (status === "desconectado" && ready) onLost();
       }
     };
@@ -181,6 +211,7 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
 
   const disconnect = useCallback(async () => {
     generation.current++;
+    pending.current = undefined;
     const s = session.current;
     session.current = undefined;
     setLoaded(false);
@@ -191,34 +222,54 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
     await s?.disconnect();
   }, []);
 
-  const save = useCallback(async (action: (device: MeshDevice) => Promise<SaveResult>, okText: string, { reboots = true }: SaveOptions = {}) => {
+  const save = useCallback(async (action: (device: MeshDevice) => Promise<SaveResult>, okText: string, { reboots = true, edit = reboots, verify, verifyAfterReboot, farewell }: SaveOptions = {}) => {
     const s = session.current;
     if (!s) return false;
+    // La placa confirma estos cambios aunque los ignore.
+    if (latest.current.settings.security?.isManaged) { setMessage({ kind: "error", text: MANAGED_TEXT }); return false; }
     const gen = generation.current;
     const { myNodeNum: me = 0, rebootCount } = latest.current;
-    const closing = !reboots && mayHaveOpenEdit(me, rebootCount);
-    if (reboots) markEdit(me, rebootCount);
+    const closing = !edit && mayHaveOpenEdit(me, rebootCount);
+    if (edit) markEdit(me, rebootCount);
+    pending.current = undefined;
     setSaving(true);
     setMessage(undefined);
     quietSave.current = !reboots && !closing;
     rebootUntil.current = quietSave.current ? 0 : Infinity;
+    lostText.current = (!closing && farewell?.text) || REBOOT_TEXT;
     try {
       if (closing) {
         if ((await closeEdit(s.device)) === "confirmado") clearEdit(me);
         throw new SaveError(OPEN_EDIT_TEXT);
       }
+      if (verify) pending.current = { me, gen, verify, okText, afterReboot: verifyAfterReboot };
       const result = await action(s.device);
-      if (reboots && result === "confirmado") clearEdit(me);
-      if (gen !== generation.current) return true; // se reinició: ya se avisó
+      if (edit && result === "confirmado") clearEdit(me);
+      if (gen !== generation.current) return edit; // se reinició: ya se avisó
+      if (result === "confirmado" && farewell) {
+        generation.current++;
+        session.current = undefined;
+        setLoaded(false);
+        setSaving(false);
+        closeChat();
+        setState(initialState);
+        setMessage({ kind: "info", text: farewell.text });
+        if (farewell.comesBack) waitForPort();
+        void s.disconnect();
+        return true;
+      }
       if (reboots) rebootUntil.current = Date.now() + REBOOT_WINDOW_MS;
-      setMessage(result === "confirmado" ? { kind: "info", text: okText } : { kind: "error", text: UNCONFIRMED_TEXT });
+      if (result !== "confirmado") pending.current = undefined;
+      setMessage(result === "confirmado" ? { kind: "info", text: verifyAfterReboot ? REBOOT_TEXT : verify ? CHECKING_TEXT : okText } : { kind: "error", text: UNCONFIRMED_TEXT });
+      if (verifyAfterReboot) return true;
       // Relee la placa para mostrar lo que tiene ahora.
       void s.reload().then((ok) => {
         if (!ok && gen === generation.current) setMessage({ kind: "error", text: SILENT_TEXT });
       });
-      return true;
+      return result === "confirmado";
     } catch (e) {
       if (gen !== generation.current) return false;
+      pending.current = undefined;
       // Aunque haya fallado, cerrar la edición reinicia la placa.
       if (reboots || closing) rebootUntil.current = Date.now() + REBOOT_WINDOW_MS;
       setMessage({ kind: "error", text: e instanceof SaveError ? e.message : REJECTED_TEXT });
@@ -228,6 +279,12 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
     } finally {
       if (gen === generation.current) { quietSave.current = false; setSaving(false); }
     }
+  }, []);
+
+  /** Le pregunta algo a la placa, sin cambiar nada. */
+  const ask = useCallback(async <T,>(question: (device: MeshDevice) => Promise<T>): Promise<T> => {
+    if (!session.current) throw new Error("No hay una placa conectada");
+    return question(session.current.device);
   }, []);
 
   // Al cerrar la pestaña también hay que avisarle a la placa.
@@ -261,7 +318,7 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
 
   const toggleFavorite = useCallback(async (num: number) => {
     const s = session.current;
-    if (!s) return;
+    if (!s || latest.current.settings.security?.isManaged) return;
     const gen = generation.current;
     const favorite = !latest.current.nodes[num]?.isFavorite;
     // Se marca enseguida y se deshace si la placa no acepta.
@@ -276,5 +333,5 @@ export function useBoard(connectFn: typeof connectBoard = connectBoard): Board {
     }
   }, []);
 
-  return { state, loaded, connecting, wasConnected, saving, message, connect, disconnect, save, messages, sendText, markRead, clearConversation, toggleFavorite };
+  return { state, loaded, connecting, wasConnected, saving, message, connect, disconnect, save, ask, messages, sendText, markRead, clearConversation, toggleFavorite };
 }

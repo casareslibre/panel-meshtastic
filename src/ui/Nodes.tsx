@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { describeBattery } from "../domain/describe";
 import { describeDistance, describeHops, describeLastHeard, describeSignal, distanceKm, nodeName, sortNodes } from "../domain/nodes";
+import { RouteDialog } from "./RouteDialog";
 import type { Board } from "./useBoard";
 
 const REFRESH_MS = 30_000;
@@ -18,6 +19,8 @@ function useNow(): number {
 export function Nodes({ board, active, disabled, onWrite }: { board: Board; active: boolean; disabled: boolean; onWrite(num: number): void }) {
   const now = useNow();
   const [search, setSearch] = useState("");
+  const [tracing, setTracing] = useState<number | undefined>();
+  const [askedAt, setAskedAt] = useState(0);
   if (!active) return null; // con muchas placas, redibujarla oculta hace lento al resto
   const { nodes, myNodeNum = 0, rssi } = board.state;
   const all = sortNodes(Object.values(nodes), myNodeNum);
@@ -59,15 +62,17 @@ export function Nodes({ board, active, disabled, onWrite }: { board: Board; acti
                     {located && <><dt>Distancia</dt><dd>{describeDistance(distanceKm(here, n.position))}</dd></>}
                     {!!n.deviceMetrics?.batteryLevel && <><dt>Batería</dt><dd>{describeBattery({ level: n.deviceMetrics.batteryLevel, voltage: n.deviceMetrics.voltage ?? 0 })}</dd></>}
                   </dl>
-                  {!n.user?.isUnmessagable && (
-                    <div class="acciones"><button aria-label={`Mandar mensaje a ${name}`} onClick={() => onWrite(n.num)}>Mandar mensaje</button></div>
-                  )}
+                  <div class="acciones">
+                    {!n.user?.isUnmessagable && <button aria-label={`Mandar mensaje a ${name}`} onClick={() => onWrite(n.num)}>Mandar mensaje</button>}
+                    <button aria-label={`Ver por dónde llega a ${name}`} disabled={disabled} onClick={() => setTracing(n.num)}>Ver por dónde llega</button>
+                  </div>
                 </li>
               );
             })}
           </ul>
         </>
       )}
+      {tracing !== undefined && <RouteDialog board={board} num={tracing} lastAt={askedAt} onAsk={setAskedAt} onClose={() => setTracing(undefined)} />}
     </section>
   );
 }
